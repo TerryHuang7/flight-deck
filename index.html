@@ -1,0 +1,550 @@
+<!doctype html>
+<html lang="en" data-theme="dark">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1">
+  <title>Flight Deck</title>
+  <meta name="description" content="Live status, pre-flight diagnosis and controller tuning for Crazyflie drones, over a Crazyradio, in the browser.">
+  <link rel="icon" href="data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 32 32'%3E%3Crect width='32' height='32' rx='7' fill='%2305070a'/%3E%3Cg fill='none' stroke='%23d4ff3a' stroke-width='2.2'%3E%3Ccircle cx='9' cy='9' r='4.5'/%3E%3Ccircle cx='23' cy='9' r='4.5'/%3E%3Ccircle cx='9' cy='23' r='4.5'/%3E%3Ccircle cx='23' cy='23' r='4.5'/%3E%3Cpath d='M12 12l8 8M20 12l-8 8'/%3E%3C/g%3E%3C/svg%3E">
+  <script>
+    // Apply the saved theme before first paint (no flash). Storage may be blocked.
+    try {
+      const t = localStorage.getItem('flightdeck.theme');
+      if (t === 'light' || t === 'dark') document.documentElement.dataset.theme = t;
+    } catch { /* default theme */ }
+  </script>
+  <link rel="stylesheet" href="css/style.css">
+</head>
+<body>
+  <header class="topbar">
+    <div class="brand">
+      <svg class="brand-mark" viewBox="0 0 32 32" aria-hidden="true"><g fill="none" stroke="currentColor" stroke-width="2.2"><circle cx="9" cy="9" r="4.5"/><circle cx="23" cy="9" r="4.5"/><circle cx="9" cy="23" r="4.5"/><circle cx="23" cy="23" r="4.5"/><path d="M12 12l8 8M20 12l-8 8"/></g></svg>
+      <div class="brand-text"><strong>Flight Deck</strong><span>for Crazyflie</span></div>
+    </div>
+
+    <div class="setup-switch" id="setup-switch" role="radiogroup" aria-label="Flight setup" title="Which flight setup this drone is prepared for">
+      <button type="button" role="radio" data-setup="flow" aria-checked="true">Flow deck</button>
+      <button type="button" role="radio" data-setup="optitrack" aria-checked="false">OptiTrack</button>
+    </div>
+
+    <div class="setup-switch mode-switch" id="mode-switch" role="radiogroup" aria-label="How many drones"
+      title="Single: one drone, every tab. Multi: several drones live at once on one Crazyradio.">
+      <button type="button" role="radio" data-mode="single" aria-checked="true">Single</button>
+      <button type="button" role="radio" data-mode="multi" aria-checked="false">Multi</button>
+    </div>
+
+    <form class="conn" id="conn-form" autocomplete="off">
+      <label class="uri-field">
+        <span class="sr-only">Drone URI</span>
+        <input id="uri" type="text" spellcheck="false" value="radio://0/80/2M/E7E7E7E7E7" title="Same URI as in cfclient or your Aerostack2 config.yaml">
+      </label>
+      <button id="btn-fleet" class="btn fleet-pick" type="button" hidden title="The drones Multi mode watches: tick them in the scan list">No drones ticked</button>
+      <button id="btn-connect" class="btn btn-primary" type="submit">Connect</button>
+      <button id="btn-scan" class="btn" type="button" title="Find the drones in range: channel, data rate and address">Scan</button>
+      <button id="btn-disconnect" class="btn" type="button" hidden>Disconnect</button>
+      <span class="conn-or" aria-hidden="true">or</span>
+      <div class="demo-group">
+        <label class="sr-only" for="demo-scenario">Demo drone</label>
+        <select id="demo-scenario" title="Simulated drone for the demo">
+          <option value="brushless">Brushless (healthy)</option>
+          <option value="brushed">2.1 brushed (healthy)</option>
+          <option value="faulty">Faulty drone</option>
+        </select>
+        <button id="btn-demo" class="btn" type="button">Demo</button>
+      </div>
+    </form>
+
+    <div class="top-status" aria-live="polite">
+      <span id="pill-link" class="pill"><i class="dot"></i><span>Offline</span></span>
+      <span id="pill-batt" class="pill" hidden><i class="dot"></i><span>–</span></span>
+    </div>
+
+    <div class="top-actions">
+      <button id="btn-present" class="btn btn-icon" type="button" title="Presentation mode (P)" aria-label="Presentation mode">
+        <svg viewBox="0 0 24 24" aria-hidden="true"><path d="M4 9V5h4M20 9V5h-4M4 15v4h4M20 15v4h-4" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round"/></svg>
+      </button>
+      <button id="btn-theme" class="btn btn-icon" type="button" title="Light / dark" aria-label="Toggle light or dark theme">
+        <svg viewBox="0 0 24 24" aria-hidden="true"><path d="M20 14.5A8 8 0 1 1 9.5 4a6.5 6.5 0 0 0 10.5 10.5z" fill="none" stroke="currentColor" stroke-width="2" stroke-linejoin="round"/></svg>
+      </button>
+    </div>
+  </header>
+
+  <div id="connect-progress" class="connect-progress" hidden>
+    <ol class="steps" id="steps">
+      <li data-step="radio">Radio</li>
+      <li data-step="link">Link</li>
+      <li data-step="platform">Platform</li>
+      <li data-step="toc">Tables</li>
+      <li data-step="params">Settings</li>
+      <li data-step="telemetry">Telemetry</li>
+    </ol>
+    <div class="progress"><div class="progress-bar"></div><span class="progress-label"></span></div>
+  </div>
+
+  <section id="scan-panel" class="scan-panel" hidden aria-labelledby="scan-title">
+    <div class="scan-head">
+      <div>
+        <h2 id="scan-title">Drones in range</h2>
+        <p class="hint" id="scan-status"></p>
+      </div>
+      <div class="actions">
+        <label class="scan-addr" title="An address your course uses, if it is not one of the usual ones">Also try address
+          <input id="scan-address" type="text" spellcheck="false" autocomplete="off" placeholder="E7E7E7E7E7" maxlength="10"></label>
+        <button id="btn-scan-again" class="btn" type="button">Scan again</button>
+        <button id="btn-scan-stop" class="btn" type="button">Stop</button>
+        <button id="btn-scan-close" class="btn btn-icon" type="button" aria-label="Close the scan">
+          <svg viewBox="0 0 24 24" aria-hidden="true"><path d="M6 6l12 12M18 6L6 18" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round"/></svg>
+        </button>
+      </div>
+    </div>
+    <div class="progress" id="scan-progress"><div class="progress-bar"></div><span class="progress-label"></span></div>
+    <ul class="scan-results" id="scan-results"></ul>
+    <div class="scan-foot" id="scan-foot" hidden>
+      <span class="hint" id="scan-picked"></span>
+      <button id="btn-scan-config" class="btn" type="button" title="The ticked drones as the lines Aerostack2's config needs">Aerostack2 config…</button>
+      <button id="btn-scan-connect" class="btn btn-primary" type="button">Connect</button>
+    </div>
+    <p class="card-note" id="scan-note"></p>
+  </section>
+
+  <div id="browser-warning" class="banner banner-warn" hidden>
+    <strong>This browser cannot talk to a Crazyradio.</strong>
+    WebUSB needs Chrome or Edge on a desktop (Windows, macOS, Linux, ChromeOS) over HTTPS. Firefox and Safari do not support it.
+    The <em>Demo</em> works everywhere.
+  </div>
+  <div id="error" class="banner banner-fail" role="alert" hidden></div>
+
+  <dialog id="as2-dialog" class="as2-dialog" aria-labelledby="as2-dialog-title">
+    <form method="dialog">
+      <h2 id="as2-dialog-title">Aerostack2 config for these drones</h2>
+      <p class="hint" id="as2-dialog-note"></p>
+      <pre id="as2-config" tabindex="0"></pre>
+      <div class="actions">
+        <button id="btn-as2-copy" class="btn btn-primary" type="button">Copy</button>
+        <button class="btn" value="close">Close</button>
+      </div>
+    </form>
+  </dialog>
+
+  <nav class="tabs" role="tablist" aria-label="Sections">
+    <button role="tab" id="t-overview" aria-controls="tab-overview" aria-selected="true">Overview</button>
+        <button role="tab" id="t-review" aria-controls="tab-review" aria-selected="false" hidden>Review <span class="tab-badge" id="badge-review" hidden></span></button>
+    <button role="tab" id="t-preflight" aria-controls="tab-preflight" aria-selected="false">Preflight <span class="tab-badge" id="badge-preflight" hidden></span></button>
+    <button role="tab" id="t-tuning" aria-controls="tab-tuning" aria-selected="false">Tuning <span class="tab-badge" id="badge-tuning" hidden></span></button>
+    <button role="tab" id="t-params" aria-controls="tab-params" aria-selected="false">Parameters</button>
+    <button role="tab" id="t-console" aria-controls="tab-console" aria-selected="false">Console <span class="tab-badge" id="badge-console" hidden></span></button>
+    <button role="tab" id="t-help" aria-controls="tab-help" aria-selected="false">Help</button>
+  </nav>
+
+  <main>
+    <!-- ============================================================ Overview -->
+    <section id="tab-overview" role="tabpanel" aria-labelledby="t-overview" class="tabpanel">
+      <div class="ov-grid">
+        <div class="card stage" id="stage">
+          <div class="stage-head">
+            <h2 id="stage-title">Attitude</h2>
+            <div class="stage-tools">
+              <button class="chip-btn" id="btn-path" type="button" aria-pressed="false"
+                title="The room: where the drone is and the path it flew, from its own position estimate. Switches on by itself at take-off.">Flight path</button>
+              <button class="chip-btn" id="btn-clearpath" type="button" style="visibility: hidden" title="Start a new path from where the drone is now">Clear path</button>
+              <button class="chip-btn" id="btn-axes" type="button" aria-pressed="true">Axes</button>
+              <button class="chip-btn" id="btn-follow" type="button" aria-pressed="false">Follow heading</button>
+              <button class="chip-btn" id="btn-resetview" type="button" title="Camera behind the drone, with its current heading as forward (also: double-click the view)">Reset view</button>
+            </div>
+          </div>
+          <div class="stage-canvas">
+            <canvas id="drone3d" tabindex="0" aria-label="3D view of the drone: its attitude close up, or with Flight path, the room and the path it flew. Drag or use the arrow keys to look around; double-click to reset."></canvas>
+            <div class="drive-keys" id="drive-keys" style="visibility: hidden" aria-hidden="true">
+              <div class="dk-grid">
+                <kbd data-k="KeyQ">Q</kbd><kbd data-k="KeyW">W</kbd><kbd data-k="KeyE">E</kbd><kbd data-k="KeyR">R</kbd>
+                <kbd data-k="KeyA">A</kbd><kbd data-k="KeyS">S</kbd><kbd data-k="KeyD">D</kbd><kbd data-k="KeyF">F</kbd>
+              </div>
+              <p class="dk-hint">W S forward/back · A D sideways · Q E turn · R F height · <b>Space STOP</b></p>
+            </div>
+            <div class="stage-empty" id="stage-empty">
+              <p class="stage-empty-title">No drone connected</p>
+              <p>Plug in your Crazyradio, switch the drone on and press <b>Connect</b>, or press <b>Demo</b> to try a simulated drone.</p>
+            </div>
+          </div>
+          <dl class="readouts">
+            <div><dt>Roll</dt><dd><span id="ro-roll">–</span><small>°</small></dd></div>
+            <div><dt>Pitch</dt><dd><span id="ro-pitch">–</span><small>°</small></dd></div>
+            <div><dt>Yaw</dt><dd><span id="ro-yaw">–</span><small>°</small></dd></div>
+          </dl>
+        </div>
+
+        <div class="tiles">
+          <article class="card tile" id="tile-batt">
+            <h3>Battery</h3>
+            <p class="tile-value"><span id="batt-v">–</span><small>V</small></p>
+            <div class="meter" id="batt-meter" role="meter" aria-label="Battery level" aria-valuemin="0" aria-valuemax="100"><div class="meter-fill"></div></div>
+            <p class="tile-sub" id="batt-sub">–</p>
+          </article>
+          <article class="card tile" id="tile-link">
+            <h3>Radio link</h3>
+            <p class="tile-value"><span id="link-q">–</span><small>%</small></p>
+            <div class="meter" id="link-meter" role="meter" aria-label="Link quality" aria-valuemin="0" aria-valuemax="100"><div class="meter-fill"></div></div>
+            <p class="tile-sub" id="link-sub">–</p>
+          </article>
+          <article class="card tile" id="tile-state">
+            <h3>Flight state</h3>
+            <p class="tile-state"><span class="status-icon" id="state-icon" aria-hidden="true"></span><span id="state-text">–</span></p>
+            <p class="tile-sub" id="state-sub">–</p>
+          </article>
+          <article class="card tile" id="tile-height">
+            <h3>Height</h3>
+            <p class="tile-value"><span id="height-v">–</span><small id="height-unit">cm</small></p>
+            <p class="tile-sub" id="height-sub">–</p>
+          </article>
+        </div>
+
+        <article class="card flags-card">
+          <h3>Supervisor</h3>
+          <ul class="flags" id="flags"></ul>
+        </article>
+
+        <!-- Swarm mode (two or more Aerostack2 drones, or one flown by a script): replaces the tiles -->
+        <article class="card swarm-card" id="swarm-card" aria-labelledby="swarm-title">
+          <div class="swarm-head">
+            <h3 id="swarm-title">Swarm <span class="swarm-count" id="swarm-count"></span></h3>
+          </div>
+          <p class="swarm-closest" id="swarm-closest" aria-live="polite"></p>
+          <ul class="swarm-list" id="swarm-list"></ul>
+          <p class="hint">Click a drone to follow it in the 3D view. <b>STOP</b> cuts its motors at once (Aerostack2's kill switch; power-cycle it after). <b>Land</b> lands it with Aerostack2's own landing. STOP ALL and LAND ALL are in the flight panel; Space is STOP ALL.</p>
+        </article>
+        <article class="card fleet-card" id="fleet-card" aria-labelledby="fleet-title">
+          <div class="swarm-head">
+            <h3 id="fleet-title">Fleet <span class="swarm-count" id="fleet-count"></span></h3>
+            <button id="btn-fleet-config" class="btn btn-small" type="button" title="These drones as the lines Aerostack2's config needs">Aerostack2 config…</button>
+          </div>
+          <p class="swarm-closest" id="fleet-summary" aria-live="polite"></p>
+          <ul class="swarm-list" id="fleet-list"></ul>
+          <p class="hint"><b>Take off all</b> (flight panel) hands these drones to Aerostack2, which takes them off together and holds them until <b>Land all</b> or <b>STOP ALL</b>. <b>Identify</b> blinks a drone's LEDs for 4 s (its ring in the 3D view flashes too). Click a drone, here or in the 3D view, to follow it: the readouts and axes are its own. Its name is its Aerostack2 namespace: click the name to change it. <b>STOP</b> appears on a drone that something else has armed or flying.</p>
+        </article>
+      </div>
+
+      <div class="chart-row">
+        <article class="card chart-card"><h3>Roll and pitch</h3><div id="chart-att"></div></article>
+        <article class="card chart-card"><h3>Gyroscope</h3><div id="chart-gyro"></div></article>
+        <article class="card chart-card"><h3>Accelerometer</h3><div id="chart-acc"></div></article>
+      </div>
+
+      <div class="info-row">
+        <article class="card">
+          <h3>Motors</h3>
+          <div class="motors" id="motors"></div>
+          <p class="card-note" id="motors-note">This page never runs the motors. These bars show what the controller is sending.</p>
+        </article>
+        <article class="card">
+          <h3>Position estimate</h3>
+          <div class="trail-wrap"><canvas id="trail" aria-label="Top view of the estimated position over the last 20 seconds"></canvas></div>
+          <dl class="kv compact" id="pos-kv"></dl>
+          <p class="card-note" id="pos-note" hidden></p>
+        </article>
+        <article class="card">
+          <h3>Drone</h3>
+          <dl class="kv" id="drone-kv"><dt>Status</dt><dd>Not connected</dd></dl>
+          <div class="deck-chips" id="deck-chips"></div>
+        </article>
+      </div>
+    </section>
+
+    <!-- =========================================================== Preflight -->
+    <!-- ================================================================ Review -->
+    <section id="tab-review" role="tabpanel" aria-labelledby="t-review" class="tabpanel" hidden>
+      <div class="section-head">
+        <div>
+          <h2 id="rv-title">Flight review</h2>
+          <p class="hint" id="rv-sub">After every flight: where it went, coloured by what it did, in a few numbers.</p>
+        </div>
+        <div class="actions">
+          <label class="rv-pick-label"><span class="sr-only">Flight</span><select id="rv-pick" aria-label="Flight"></select></label>
+          <button id="rv-download" class="btn" type="button">Download log</button>
+          <label class="btn rv-open-btn">Open log…<input type="file" id="rv-open" accept=".json,application/json" hidden></label>
+        </div>
+      </div>
+      <div class="review-grid">
+        <div class="card review-map">
+          <div class="rv-map-head">
+            <h2>Trajectory</h2>
+            <div class="rv-metric" id="rv-metric" role="group" aria-label="Colour the path by"></div>
+            <div class="rv-metric" id="rv-view" role="group" aria-label="View"></div>
+          </div>
+          <div class="rv-drones" id="rv-drones" role="group" aria-label="The drone shown" hidden></div>
+          <div class="rv-canvas-wrap">
+            <canvas id="rv-map" aria-label="The flight path in 3D, coloured by the chosen measure: drag to turn it, scroll to zoom, hover for the values at each point"></canvas>
+            <div class="rv-tip" id="rv-tip" role="status" hidden></div>
+          </div>
+          <div class="rv-legend">
+            <span id="rv-legend-label">Path colour</span>
+            <span id="rv-legend-lo"></span><span class="rv-legend-bar" id="rv-legend-bar"></span><span id="rv-legend-hi"></span>
+            <span class="rv-legend-keys">○ take-off · ■ landed · ▲ fastest · ◆ furthest off · ✕ STOP · dashed: setpoints · grey on the floor: its shadow</span>
+          </div>
+          <h3 class="rv-strip-title">Height</h3>
+          <canvas id="rv-height" class="rv-strip" aria-label="Height above the floor over the flight; dashed: the target height"></canvas>
+        </div>
+        <div class="review-side">
+          <div class="card">
+            <h2>Numbers</h2>
+            <dl class="rv-tiles" id="rv-tiles"></dl>
+          </div>
+          <div class="card">
+            <h2>Findings</h2>
+            <ul class="rv-findings" id="rv-findings"></ul>
+          </div>
+        </div>
+      </div>
+    </section>
+
+    <section id="tab-preflight" role="tabpanel" aria-labelledby="t-preflight" class="tabpanel" hidden>
+      <div class="banner banner-warn multi-note" data-multi-note="Preflight" hidden></div>
+      <div class="section-head">
+        <div>
+          <h2>Pre-flight diagnosis</h2>
+          <p class="hint">Put the drone on a <strong>flat table</strong> and do not touch it while the automatic checks run (about 3 s). Then do the hands-on tests.</p>
+        </div>
+        <div class="actions">
+          <button id="btn-run" class="btn btn-primary" type="button" disabled>Run diagnosis</button>
+          <button id="btn-copy" class="btn" type="button" disabled>Copy report</button>
+          <button id="btn-download" class="btn" type="button" disabled>Download</button>
+        </div>
+      </div>
+      <p class="setup-line" id="setup-line"></p>
+      <fieldset class="decks-field">
+        <legend>Decks this drone should have</legend>
+        <label><input type="checkbox" name="deck" value="bcFlow2" checked> Flow deck v2</label>
+        <label><input type="checkbox" name="deck" value="bcMultiranger"> Multi-ranger</label>
+        <label><input type="checkbox" name="deck" value="bcLighthouse4"> Lighthouse</label>
+        <label><input type="checkbox" name="deck" value="bcLoco"> Loco positioning</label>
+        <label><input type="checkbox" name="deck" value="bcAI"> AI deck</label>
+      </fieldset>
+      <div id="run-progress" class="progress" hidden><div class="progress-bar"></div><span class="progress-label">Measuring at rest… keep still</span></div>
+      <div id="overall" class="overall" hidden></div>
+      <div id="cards" class="cards"></div>
+      <h3 class="subhead">Deck tests</h3>
+      <p class="hint">One test per deck found on the board. The Flow deck test is your <code>flow_test.py</code>: you hold and move the drone by hand.</p>
+      <div id="guided" class="cards"></div>
+    </section>
+
+    <!-- ============================================================== Tuning -->
+    <section id="tab-tuning" role="tabpanel" aria-labelledby="t-tuning" class="tabpanel" hidden>
+      <div class="banner banner-warn multi-note" data-multi-note="Tuning" hidden></div>
+      <div class="section-head">
+        <div>
+          <h2>Controller tuning</h2>
+          <p class="hint">The Crazyflie's PID controller is four loops in a chain. Changes are written to the drone's memory and
+            <strong>last until it is switched off</strong>. Aerostack2 keeps them when it connects: it never writes these gains.</p>
+        </div>
+        <div class="actions">
+          <button id="btn-export" class="btn" type="button" disabled>Export tune</button>
+          <label class="btn" id="lbl-import" aria-disabled="true">Import tune<input id="file-import" type="file" accept=".json,application/json" hidden disabled></label>
+          <button id="btn-reset-all" class="btn" type="button" disabled>All to defaults</button>
+        </div>
+      </div>
+      <div class="cascade" id="cascade"></div>
+      <div id="tune-empty" class="empty">Connect a drone (or start the demo) to read its gains.</div>
+      <div id="stages"></div>
+      <div class="pending-bar" id="pending-bar" hidden>
+        <span id="pending-text"></span>
+        <button id="btn-discard" class="btn" type="button">Discard</button>
+        <button id="btn-apply" class="btn btn-primary" type="button">Write to drone</button>
+      </div>
+    </section>
+
+    <!-- ========================================================== Parameters -->
+    <section id="tab-params" role="tabpanel" aria-labelledby="t-params" class="tabpanel" hidden>
+      <div class="banner banner-warn multi-note" data-multi-note="Parameters" hidden></div>
+      <div class="section-head">
+        <div>
+          <h2>All parameters</h2>
+          <p class="hint">Every parameter this firmware exposes. Values are read when you press <b>Read values</b>.
+            Locked parameters (motors, motor tests, safety limits) can never be written from this page.</p>
+        </div>
+        <div class="actions">
+          <button id="btn-readall" class="btn btn-primary" type="button" disabled>Read values</button>
+          <label class="switch" title="Allow writing parameters other than controller gains (locked ones stay locked)">
+            <input type="checkbox" id="instructor"> <span>Instructor mode</span>
+          </label>
+        </div>
+      </div>
+      <div class="filter-row">
+        <input id="param-search" type="search" placeholder="Filter, e.g. pid_rate or kalman." aria-label="Filter parameters">
+        <select id="param-group" aria-label="Group"><option value="">All groups</option></select>
+        <span class="muted" id="param-count"></span>
+      </div>
+      <div id="readall-progress" class="progress" hidden><div class="progress-bar"></div><span class="progress-label"></span></div>
+      <div class="table-wrap">
+        <table class="ptable" id="ptable">
+          <thead><tr><th>Group</th><th>Name</th><th>Type</th><th class="num">Value</th><th>Access</th></tr></thead>
+          <tbody><tr><td colspan="5" class="empty">Connect a drone to list its parameters.</td></tr></tbody>
+        </table>
+      </div>
+    </section>
+
+    <!-- ============================================================= Console -->
+    <section id="tab-console" role="tabpanel" aria-labelledby="t-console" class="tabpanel" hidden>
+      <div class="banner banner-warn multi-note" data-multi-note="The console" hidden></div>
+      <div class="section-head">
+        <div>
+          <h2>Firmware console</h2>
+          <p class="hint">Text the drone prints: start-up messages, deck detection, warnings. Lines that mention a failure are highlighted.</p>
+        </div>
+        <div class="actions">
+          <label class="switch"><input type="checkbox" id="console-problems"> <span>Problems only</span></label>
+          <label class="switch"><input type="checkbox" id="console-follow" checked> <span>Follow</span></label>
+          <button id="btn-console-copy" class="btn" type="button">Copy</button>
+          <button id="btn-console-clear" class="btn" type="button">Clear</button>
+        </div>
+      </div>
+      <div class="console" id="console" role="log" aria-live="off"><p class="muted">Nothing yet.</p></div>
+    </section>
+
+    <!-- ================================================================ Help -->
+    <section id="tab-help" role="tabpanel" aria-labelledby="t-help" class="tabpanel help" hidden>
+      <div class="help-grid">
+        <article class="card">
+          <h2>How it works</h2>
+          <figure class="pipeline" aria-label="Data path">
+            <div class="pipe"><b>This page</b><span>JavaScript in your browser</span></div>
+            <div class="pipe-arrow">WebUSB</div>
+            <div class="pipe"><b>Crazyradio</b><span>USB radio dongle</span></div>
+            <div class="pipe-arrow">2.4 GHz</div>
+            <div class="pipe"><b>Crazyflie</b><span>firmware</span></div>
+          </figure>
+          <p>The page talks to the drone with <b>CRTP</b>, the same protocol cfclient, cflib and Aerostack2 use. The radio is always the
+            transmitter: the drone can only answer inside the acknowledgement of a packet, so the page keeps sending small empty packets
+            to give it a chance to reply. Everything you see (telemetry, parameters, console text) arrives that way.</p>
+          <p>On connect the page downloads two tables of contents, one for <b>log variables</b> (sensor values it can stream)
+            and one for <b>parameters</b> (settings it can read and write). It caches them in your browser per firmware build,
+            so the second connection is fast.</p>
+          <h3>Flow deck or OptiTrack</h3>
+          <p>The switch at the top picks the setup the drone is prepared for. It changes which decks are required, the setup check and the
+            hands-on checklist in <b>Preflight</b>, and what the overview says about position.</p>
+          <p><b>Flow deck · raw odometry:</b> the drone estimates its own position with its Kalman filter from the Flow deck's height and
+            floor-motion sensors, and Aerostack2's <code>raw_odometry</code> plugin reads that estimate (<code>external_odom: false</code>).</p>
+          <p><b>OptiTrack · markers:</b> Motive tracks the markers; Aerostack2's <code>mocap_pose</code> plugin reads the rigid body from the
+            arena's OptiTrack stream and sends it to the drone (<code>external_odom: true</code>). The page cannot see Motive, so those
+            checks are a checklist.</p>
+          <h3>Take off, Land, STOP</h3>
+          <p>The flight panel (bottom right, on every tab) flies one manoeuvre: <b>Take off</b> arms the drone, lets the propellers idle
+            for a second, climbs straight up to the chosen height and <b>hovers in place</b> until you press <b>Land</b> (straight down,
+            then disarm) or <b>STOP</b>. Take off asks twice, so a stray click never spins the propellers.</p>
+          <p><b>STOP</b> is the emergency stop that Aerostack2's kill switch sends: the motors stop at once and the drone stays
+            <b>locked until you switch it off and on</b>. While the page is flying the drone, <kbd>Space</kbd> is STOP, wherever the focus is.</p>
+          <p>In the <b>Flow deck setup</b> the page flies the drone itself: the drone estimates its own position. In the
+            <b>OptiTrack setup</b> the position reaches the drone through Aerostack2, so Take off hands the drone to Aerostack2: on the
+            drone laptop (Flight Deck started with <code>./start.sh</code>) it starts Aerostack2 and runs
+            <code>mission_autofly.py --hold</code> at the chosen height; Land and STOP work the same, and the page takes the radio back
+            after the landing. It also needs a battery of at least 3.7 V, no USB cable,
+            the drone level and on the floor, and its supervisor ready to arm; the panel says what is missing.</p>
+          <p>If the page stops sending (tab closed, laptop asleep, dongle pulled), the drone levels itself after 0.5 s and cuts its motors at
+            2 s. It falls from the hover height, so fly over a clear floor and keep away from the propellers: on the Brushless they spin
+            whenever it is armed.</p>
+          <h3>Safety</h3>
+          <p>Every outgoing packet passes a check. It lets through reads (including each deck's identity memory; never a memory write),
+            log setup and parameter writes, plus four flight packets:
+            emergency stop, disarm and zero thrust at any time; arming and hover-in-place setpoints (no sideways or turning command, at most
+            1 m high) only during a flight started with Take off. Everything else (sideways or high-level commands, motor tests, external
+            position) is refused. Parameter writes are limited to controller gains (more in instructor mode), and never during a flight.
+            Motor overrides, motor and battery tests, idle thrust, battery limits and the safety supervisor's settings are locked for everyone.
+            Nothing is stored in the drone's permanent memory: switching it off restores every default.</p>
+        </article>
+        <article class="card">
+          <h2>Setup &amp; troubleshooting</h2>
+          <details>
+            <summary>Linux: "Access denied", or the Crazyradio is not in the list</summary>
+            <p>The browser runs as your user, so it needs USB permission for the dongle. Add the Bitcraze udev rule once, then replug:</p>
+            <pre><code>sudo groupadd plugdev 2&gt;/dev/null; sudo usermod -a -G plugdev $USER
+cat &lt;&lt;'EOF' | sudo tee /etc/udev/rules.d/99-bitcraze.rules
+# Crazyradio (normal operation)
+SUBSYSTEM=="usb", ATTRS{idVendor}=="1915", ATTRS{idProduct}=="7777", MODE="0664", GROUP="plugdev"
+# Crazyradio bootloader
+SUBSYSTEM=="usb", ATTRS{idVendor}=="1915", ATTRS{idProduct}=="0101", MODE="0664", GROUP="plugdev"
+EOF
+sudo udevadm control --reload-rules &amp;&amp; sudo udevadm trigger</code></pre>
+            <p>Log out and back in for the group change. Chromium installed as a <em>snap</em> also needs
+              <code>sudo snap connect chromium:raw-usb</code>; Google Chrome does not.
+              Source: <a href="https://www.bitcraze.io/documentation/repository/crazyflie-lib-python/master/installation/usb_permissions/" target="_blank" rel="noopener">Bitcraze USB permissions</a>.</p>
+          </details>
+          <details>
+            <summary>Windows: the Crazyradio is listed but cannot be opened</summary>
+            <p>WebUSB needs the <strong>WinUSB</strong> driver on the dongle. Install it with
+              <a href="https://zadig.akeo.ie/" target="_blank" rel="noopener">Zadig</a> (select the Crazyradio, choose WinUSB, Install). It is the same step as for cfclient.</p>
+          </details>
+          <details>
+            <summary>"Could not claim the Crazyradio"</summary>
+            <p>One dongle can only be used by one program. Close cfclient, Aerostack2 and any Python/cflib script, then unplug and replug the Crazyradio.</p>
+          </details>
+          <details>
+            <summary>I don't know my drone's URI</summary>
+            <p>Press <b>Scan</b> with the drone switched on. It tries every channel (0 to 125) and data rate with the default address
+              <code>E7E7E7E7E7</code>, addresses that contain the channel (<code>…E756</code> on channel 56), and numbered addresses
+              <code>…E701</code> to <code>…E710</code>. Type another address in <b>Also try address</b> if your course uses one. The scan only sends
+              empty radio packets, so it cannot command any drone. If several drones answer, the one you switch off disappears from the next scan.
+              A drone with some other address cannot be found by radio: connect it by USB to cfclient (<em>Connect &gt; Configure 2.x</em>) to read or reset it.</p>
+          </details>
+          <details>
+            <summary>Watching several drones at once (Multi mode)</summary>
+            <p>Switch the top bar from <b>Single</b> to <b>Multi</b>, press <b>Scan</b>, tick the drones and give each a name: the name is its
+              Aerostack2 namespace (<code>drone0</code>, <code>drone1</code>…), remembered by this page. <b>Connect</b> then watches all of them
+              at once on one Crazyradio, which takes turns between them: battery, state, link and attitude for each, on the fleet card.
+              <b>Identify</b> blinks a drone's LEDs for 4 s, to tell which drone has which address. <b>Take off all</b> (flight panel, two
+              clicks) hands the Crazyradio to Aerostack2, which takes them off together to the height chosen and holds them until <b>Land
+              all</b> or <b>STOP ALL</b> (Space); then Flight Deck takes the radio back. It needs every drone connected, at least 3.7 V and able
+              to arm, a Flow deck on each in the Flow deck setup, and in the OptiTrack setup a rigid body named like each drone. Stand them at
+              least 1 m apart. Afterwards the Review tab shows the swarm as one flight: every drone's path together, one chip per drone
+              to choose whose path is coloured and whose numbers are shown (or click its faint path). <b>Aerostack2 config…</b> gives the lines for <code>config_real/config/config.yaml</code>, to fly them with your
+              own mission instead. Preflight, Tuning, Parameters and the console work with one drone: each has an
+              <em>Open … alone</em> button in Multi mode.</p>
+          </details>
+          <details>
+            <summary>"No answer from a Crazyflie"</summary>
+            <p>The drone is off, or the URI does not match. The channel and data rate must equal what was written to the drone in cfclient
+              (<em>Connect &gt; Configure 2.x</em>), the same value as <code>uri:</code> in your Aerostack2 <code>config.yaml</code>.
+              Stay within a few metres. Crazyradio 2.0 dongles may not support 250K; use 2M.</p>
+          </details>
+          <details>
+            <summary>The drone flies differently after tuning</summary>
+            <p>Changed gains stay until the drone is switched off. The <b>Tuning</b> tab marks every gain that differs from the firmware default,
+              and the pre-flight report lists them. <b>All to defaults</b> restores them; so does a power cycle.</p>
+          </details>
+          <details>
+            <summary>What the diagnosis does and does not check</summary>
+            <p>Checked: radio link, firmware and boot self-test, battery, supervisor state (tumbled, locked, crashed, deck fault, arming mode),
+              decks, IMU at rest, barometer, changed controller gains, flow deck and multi-ranger response.
+              <strong>Not checked:</strong> motors and propellers, which would need them to spin. Use the propeller test in cfclient with an instructor.
+              Thresholds are guidance for 1S Crazyflies, not a certificate of airworthiness.</p>
+          </details>
+        </article>
+      </div>
+    </section>
+  </main>
+
+  <footer class="footer">
+    <span>Runs entirely in your browser: no data leaves this computer.</span>
+    <span>Speaks Bitcraze CRTP. Needs Chrome or Edge for the radio; the demo runs anywhere. Not affiliated with Bitcraze.</span>
+  </footer>
+
+  <section class="flight-dock" id="flight-dock" aria-label="Flight controls" hidden>
+    <div class="fd-status">
+      <span class="fd-label">Flight</span>
+      <strong id="fd-state" aria-live="polite">On the ground</strong>
+      <span class="fd-detail" id="fd-detail"></span>
+    </div>
+    <label class="fd-height" title="Height that Take off climbs to">
+      <span>Height</span>
+      <select id="fd-height"></select>
+    </label>
+    <button class="btn btn-primary" id="btn-takeoff" type="button">Take off</button>
+    <button class="btn" id="btn-demoflight" type="button" hidden
+      title="Simulated drone only: takes off and flies the route of mission_autofly.py (forward 0.5 m, up 0.2 m, a full circle, down, back) and lands">Demo flight</button>
+    <button class="btn" id="btn-land" type="button" disabled>Land</button>
+    <button class="btn btn-estop" id="btn-estop" type="button"
+      title="Emergency stop: cuts the motors at once and locks the drone until it is switched off and on. While flying, Space does the same.">STOP</button>
+  </section>
+
+  <button class="present-exit" id="btn-present-exit" type="button" hidden>Exit presentation (Esc)</button>
+
+  <script type="module" src="js/app.js"></script>
+</body>
+</html>

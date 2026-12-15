@@ -1,0 +1,64 @@
+[
+ {
+  "size": [
+   1440,
+   900
+  ]
+ },
+ {
+  "nav": "http://127.0.0.1:8765/?mode=multi&setup=optitrack"
+ },
+ {
+  "wait": "!!(window.flightdeck && document.getElementById('btn-demo'))",
+  "timeout": 20
+ },
+ {
+  "eval": "(() => { document.getElementById('btn-demo').click(); return true; })()",
+  "label": "demo"
+ },
+ {
+  "wait": "!!(window.flightdeck.fleet && window.flightdeck.fleet.live.length === 4)",
+  "timeout": 30
+ },
+ {
+  "sleep": 1.5
+ },
+ {
+  "eval": "(() => { window.__s = []; const d = window.flightdeck.overview.drone; window.__iv = setInterval(() => { const f = d.fleet; window.__s.push({t: Math.round(performance.now()), empty: !document.getElementById('stage-empty').hidden, mode: d.mode, models: f ? [...f.values()].filter((x) => x.pos).length : 0, dock: document.getElementById('fd-state').textContent.trim()}); }, 50); return true; })()",
+  "label": "sampling every 50 ms"
+ },
+ {
+  "eval": "(() => { document.getElementById('btn-takeoff').click(); setTimeout(() => document.getElementById('btn-takeoff').click(), 300); return true; })()",
+  "label": "take off all (two clicks)"
+ },
+ {
+  "wait": "!!window.flightdeck.as2.status && (window.flightdeck.as2.status.swarm || []).filter((d) => d.state === 'FLYING').length === 4",
+  "timeout": 40
+ },
+ {
+  "sleep": 1
+ },
+ {
+  "eval": "(() => { document.getElementById('btn-land').click(); return true; })()",
+  "label": "land all"
+ },
+ {
+  "wait": "!window.flightdeck.as2.flying",
+  "timeout": 40
+ },
+ {
+  "wait": "!!(window.flightdeck.fleet && window.flightdeck.fleet.live.length === 4)",
+  "timeout": 30
+ },
+ {
+  "sleep": 1
+ },
+ {
+  "eval": "(() => { clearInterval(window.__iv); const s = window.__s; const docks = []; for (const x of s) if (docks[docks.length - 1] !== x.dock) docks.push(x.dock); window.__ok = { emptyStage: s.filter((x) => x.empty).length, swarmViewWithout4: s.filter((x) => x.mode === 'path' && x.models < 4).length, docks }; return window.__ok; })()",
+  "label": "timeline"
+ },
+ {
+  "wait": "(() => { const o = window.__ok; const want = [\"Starting Aerostack2\", \"Aerostack2 connecting\", \"Preflight checks\", \"Swarm: 4 in the air\", \"Landed\", \"Stopping Aerostack2\"]; const flight = o.docks.filter((x) => !x.startsWith('Fleet:')); return o.emptyStage === 0 && o.swarmViewWithout4 === 0 && JSON.stringify(flight) === JSON.stringify(want) && o.docks[0] === 'Fleet: 4 of 4 live' && o.docks[o.docks.length - 1] === 'Fleet: 4 of 4 live'; })()",
+  "timeout": 1
+ }
+]
