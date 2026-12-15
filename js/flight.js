@@ -17,6 +17,11 @@
 // - Arming is the first step of Take off and nothing else: on the Brushless the
 //   props spin at idle whenever it is armed (platform_defaults_cf21bl.h
 //   CONFIG_MOTORS_DEFAULT_IDLE_THRUST 7000, power_distribution_quadrotor.c).
+// - After touchdown a drone that arms itself (2.x brushed, AUTO_ARMING) needs the stop
+//   setpoint streamed until the firmware sees the landing. supervisor.c calls it
+//   "flying" for 2 s after the last thrust (IS_FLYING_HYSTERESIS_THRESHOLD); disarming
+//   does not help, as it arms again at once, and silence then trips the same 2 s
+//   watchdog as a lost link: the drone locks until it is switched off and on.
 // - STOP is the emergency stop (Crazyflie.emergencyStop): motors off at once, and
 //   the drone stays locked until it is switched off and on.
 //
@@ -39,6 +44,8 @@ export const FLIGHT = Object.freeze({
   groundZ: 0.15, // m: the height estimate must say "on the floor" before take-off
   touchdownZ: 0.05, // m: a landing ends below this...
   touchdownTimeoutMs: 1500, // ...or this long after the setpoint reached 0
+  settleMinMs: 2300, // auto-arming drones: longer than the firmware's 2 s "flying" hysteresis...
+  settleMaxMs: 6000, // ...and no longer than this if the drone never says it has landed
   telemetryStaleMs: 600, // take-off refused when telemetry is older
   lostTelemetryLandMs: 1000, // in flight: land when telemetry stops for this long
 });
@@ -50,15 +57,16 @@ export const FlightState = Object.freeze({
   CLIMBING: 'climbing',
   HOVERING: 'hovering',
   LANDING: 'landing',
+  SETTLING: 'settling', // on the floor, motors off, until the firmware has seen the landing
   STOPPED: 'stopped',
   LOST: 'lost',
 });
 
-const ACTIVE = new Set([FlightState.ARMING, FlightState.SPINUP, FlightState.CLIMBING, FlightState.HOVERING, FlightState.LANDING]);
+const ACTIVE = new Set([FlightState.ARMING, FlightState.SPINUP, FlightState.CLIMBING, FlightState.HOVERING, FlightState.LANDING, FlightState.SETTLING]);
 const STREAMING = new Set([FlightState.CLIMBING, FlightState.HOVERING, FlightState.LANDING]);
 
 // supervisor.info bits (supervisor.c updateLogData).
-const SUP = Object.freeze({ canArm: 0, armed: 1, flying: 4, tumbled: 5, locked: 6, crashed: 7 });
+const SUP = Object.freeze({ canArm: 0, armed: 1, autoArm: 2, flying: 4, tumbled: 5, locked: 6, crashed: 7 });
 const supBit = (info, b) => Number.isFinite(info) && ((info >> b) & 1) === 1;
 // pm.state values (hal/interface/pm.h PMStates).
 const PM = Object.freeze({ charging: 1, charged: 2, lowPower: 3, shutDown: 4 });
@@ -121,6 +129,10 @@ export class FlightControl extends EventTarget {
     if (this.active) return ['A flight is in progress.'];
     const tel = s.telemetry;
     const out = [];
+    // system.c: after a failed self-test the sensors, battery and stabilizer tasks never start.
+    if (s.selftest === false) {
+      out.push('The drone did not start: its power-up self-test failed (front right light: 5 short red blinks), so battery and motion readings stay dead. Often a deck: switch off, take the decks off, switch on and reconnect.');
+    }
     const flow = optitrack ? null : flowDeckState(s);
     if (!optitrack && s.setup?.id !== 'flow') {
       out.push('Switch to the Flow deck setup. With OptiTrack the drone gets its position from Aerostack2, which cannot run while this page has the radio.');
@@ -226,6 +238,10 @@ export class FlightControl extends EventTarget {
   onLinkLost() {
     if (!this.active) return;
     this.cf.flight.open = false;
+    if (this.state === FlightState.SETTLING) {
+      this._set(FlightState.LOST, 'Radio link lost just after landing: motors are off. If the drone is locked, switch it off and on.');
+      return;
+    }
     this._set(FlightState.LOST, this.streaming
       ? 'Radio link lost in flight: the drone levels itself after 0.5 s without commands and cuts its motors at 2 s.'
       : 'Radio link lost while armed on the ground: the propellers may keep idling until the drone is switched off.');
@@ -254,6 +270,7 @@ export class FlightControl extends EventTarget {
     if (this.state === FlightState.SPINUP && now - this._t >= FLIGHT.spinUpMs) {
       this._set(FlightState.CLIMBING, 'Climbing');
     }
+    if (this.state === FlightState.SETTLING) this._tickSettling(now);
     if (!this.streaming) return;
     this._watch(now);
     if (this.state === FlightState.CLIMBING) {
@@ -267,7 +284,8 @@ export class FlightControl extends EventTarget {
         if (!this._zeroAt) this._zeroAt = now;
         const z = this.session.telemetry.get('stateEstimate.z');
         if ((Number.isFinite(z) && z < FLIGHT.touchdownZ) || now - this._zeroAt > FLIGHT.touchdownTimeoutMs) {
-          this._endOnGround('Landed and disarmed.');
+          if (supBit(this.session.telemetry.get('supervisor.info'), SUP.autoArm)) this._settle(now);
+          else this._endOnGround('Landed and disarmed.');
           return;
         }
       }
@@ -275,6 +293,26 @@ export class FlightControl extends EventTarget {
     if (this.streaming && now - this._lastSent >= FLIGHT.setpointPeriodMs) {
       this._lastSent = now;
       this.cf.sendSetpoint(hoverSetpoint(Math.max(0, Math.min(MAX_HOVER_Z_M, this.zCmd))));
+    }
+  }
+
+  /** Touched down on a drone that arms itself: motors off, and keep saying so (see the top). */
+  _settle(now) {
+    this.session.link?.purge(isSetpointPacket);
+    this.cf.flight.open = false; // no hover setpoint can follow; the stop setpoint always passes
+    this.cf.sendStopSetpoint();
+    this._lastSent = now;
+    this._set(FlightState.SETTLING, 'Landed: motors off');
+  }
+
+  _tickSettling(now) {
+    const info = this.session.telemetry.get('supervisor.info');
+    const landed = now - this._t >= FLIGHT.settleMinMs && !supBit(info, SUP.flying);
+    if (landed || supBit(info, SUP.locked) || now - this._t >= FLIGHT.settleMaxMs) {
+      this._set(FlightState.IDLE, 'Landed, motors off.');
+    } else if (now - this._lastSent >= FLIGHT.setpointPeriodMs) {
+      this._lastSent = now;
+      this.cf.sendStopSetpoint();
     }
   }
 

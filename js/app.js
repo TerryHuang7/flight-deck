@@ -752,6 +752,7 @@ const DOCK_STATE = {
   [FlightState.CLIMBING]: 'Climbing',
   [FlightState.HOVERING]: 'Hovering',
   [FlightState.LANDING]: 'Landing',
+  [FlightState.SETTLING]: 'Landed',
   [FlightState.STOPPED]: 'Stopped',
   [FlightState.LOST]: 'Link lost',
 };
@@ -854,6 +855,30 @@ function renderAs2Dock() {
   $('fd-height').disabled = true;
 }
 
+let whySince = 0; // when Take off last became blocked
+const WHY_DELAY_MS = 800; // a hiccup in the telemetry must not make the list flash
+
+/** Every reason Take off is gray, listed above the buttons (none: hidden). */
+function showWhy(reasons, title = 'Take off is off because:') {
+  const now = performance.now();
+  if (!reasons.length) whySince = 0;
+  else if (!whySince) whySince = now;
+  const show = reasons.length > 0 && now - whySince >= WHY_DELAY_MS;
+  const box = $('fd-why');
+  if (show) {
+    setText('fd-why-title', title);
+    const text = reasons.join('\n');
+    if (box.dataset.text !== text) {
+      box.dataset.text = text;
+      $('fd-why-list').replaceChildren(...reasons.map((r) => el('li', {}, r)));
+    }
+  }
+  box.hidden = !show;
+  // Notices and the page's end keep clear of the dock, however tall the list is.
+  const h = `${$('flight-dock').offsetHeight}px`;
+  if (document.body.style.getPropertyValue('--dock-h') !== h) document.body.style.setProperty('--dock-h', h);
+}
+
 function renderDock() {
   const s = session;
   const f = s?.flight;
@@ -874,6 +899,7 @@ function renderDock() {
   document.body.classList.toggle('flight-locked', locked);
   if (!show) return;
   $('btn-estop').disabled = false;
+  if (swarmOn || (as2Flying && !fleet)) showWhy([]);
   if (swarmOn) {
     renderSwarmDock();
     return;
@@ -913,12 +939,13 @@ function renderDock() {
       : 'Simulated: the route of mission_autofly.py. Land, or STOP (Space).';
   }
   else if (f.streaming) detail = `Measured ${Number.isFinite(z) ? z.toFixed(2) : '–'} m. Space = STOP.`;
+  else if (f.state === FlightState.SETTLING) detail = 'Motors off. Wait a moment before you pick it up or disconnect.';
   else if (f.active) detail = 'Propellers may spin: keep clear. Space = STOP.';
   else if (f.state === FlightState.STOPPED) detail = locked ? 'Motors cut. Switch the drone off and on to fly again.' : f.message;
   else if (locked) detail = 'The drone is locked: switch it off and on to fly again.';
   else if (confirming) detail = 'Propellers clear? Click Confirm within 4 s to take off.';
   else if (recent) detail = f.message;
-  else if (blockers.length) detail = `Take off needs: ${blockers[0]}${blockers.length > 1 ? ` (+${blockers.length - 1} more)` : ''}`;
+  else if (blockers.length) detail = `Not ready to take off: ${blockers.length} thing${blockers.length > 1 ? 's' : ''} to fix, listed above.`;
   else if (optitrack && !viaAs2()) detail = `Ready (demo): the simulated drone takes off to ${Number($('fd-height').value).toFixed(1)} m as Aerostack2 would, and hovers until Land or STOP.`;
   else if (optitrack) {
     detail = `Ready: ${as2?.status?.optitrack ? `OptiTrack sees ${as2.status.optitrack.body}. ` : ''}`
@@ -926,6 +953,7 @@ function renderDock() {
   }
   else detail = `Ready: climbs to ${Number($('fd-height').value).toFixed(1)} m and hovers in place until Land or STOP.`;
   setText('fd-detail', detail);
+  showWhy(active ? [] : blockers);
 
   const takeoff = $('btn-takeoff');
   takeoff.disabled = active || blockers.length > 0;
@@ -934,7 +962,7 @@ function renderDock() {
   takeoff.title = blockers.length ? `Take off needs:\n• ${blockers.join('\n• ')}`
     : optitrack ? 'Hands the drone to Aerostack2: starts it, then mission_autofly.py --hold' : 'Arms the drone, spins up for 1 s, then climbs';
   const land = $('btn-land');
-  land.disabled = !active;
+  land.disabled = !active || f.state === FlightState.SETTLING;
   setText('btn-land', f.state === FlightState.ARMING || f.state === FlightState.SPINUP || demo === 'Armed: props spinning' ? 'Cancel' : 'Land');
   const demoBtn = $('btn-demoflight');
   demoBtn.hidden = mode !== 'demo';
@@ -1456,10 +1484,11 @@ function renderFleetDock() {
   let detail;
   if (up.length) detail = `${up.map((m) => m.name).join(', ')} ${up.length === 1 ? 'is' : 'are'} armed or flying, not by Flight Deck. Space = STOP ALL.`;
   else if (confirming) detail = `Propellers clear, all ${n} at least 1 m apart? Click Confirm within 4 s: they take off together to ${h} m.`;
-  else if (blockers.length) detail = `Take off all needs: ${blockers[0]}${blockers.length > 1 ? ` (+${blockers.length - 1} more)` : ''}`;
+  else if (blockers.length) detail = `Not ready to take off: ${blockers.length} thing${blockers.length > 1 ? 's' : ''} to fix, listed above.`;
   else detail = `Ready: Flight Deck hands the radio to Aerostack2, which takes the ${n} off together to ${h} m and holds them until Land all or STOP ALL.`;
   setText('fd-detail', detail);
   const takeoff = $('btn-takeoff');
+  showWhy(up.length ? [] : blockers, 'Take off all is off because:');
   takeoff.disabled = blockers.length > 0 || up.length > 0;
   takeoff.classList.toggle('confirm', confirming);
   setText('btn-takeoff', confirming ? 'Confirm' : 'Take off all');

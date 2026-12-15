@@ -443,7 +443,7 @@ export class SimFirmware {
     const d = sup.demo;
     const pose = d ? this._demoWorld(d, ((now - d.t0) / 1000) * d.timeScale) : null;
     if (d) d.phase = pose.phase;
-    const age = pose ? 0 : sup.setpoint ? now - sup.setpoint.at : Infinity;
+    const age = pose || sup.setpoint?.planner ? 0 : sup.setpoint ? now - sup.setpoint.at : Infinity;
     const hoverCmd = !pose && sup.setpoint?.type === 'hover' && age <= WDT_SHUTDOWN_MS;
     if (MOTORS_RUN.has(sup.state) && ((hoverCmd && (sup.setpoint.z > 0.02 || sup.z > 0.02)) || (pose && pose.xyz[2] > 0.02))) {
       sup.lastThrustAt = now;
@@ -472,10 +472,12 @@ export class SimFirmware {
       case 'flying':
       case 'levelOut':
         if (sup.estop || age > WDT_SHUTDOWN_MS) to('locked'); // via "exception: free fall"
-        else if (!sup.armed) to('passed'); // via reset
+        // transitionsWarningLevelOut: from level-out only back to flying or to locked,
+        // never to landed or reset (supervisor_state_machine.c).
+        else if (from === 'flying' && !sup.armed) to('passed'); // via reset
         else if (from === 'flying' && age > WDT_LEVEL_OUT_MS) to('levelOut');
         else if (from === 'levelOut' && age <= WDT_LEVEL_OUT_MS) to('flying');
-        else if (!isFlying) to('landed');
+        else if (from === 'flying' && !isFlying) to('landed');
         break;
       case 'landed':
         if (!sup.armed || now - sup.landedAt > LANDING_TIMEOUT_MS) to('passed');
@@ -499,7 +501,7 @@ export class SimFirmware {
         // A stopped onboard planner still hands the commander a (zero) setpoint every
         // cycle (crtp_commander_high_level.c), so its watchdog does not fire after
         // the flight: without this the drone would go to "locked" after landing.
-        sup.setpoint = { type: 'stop', z: 0, at: now };
+        sup.setpoint = { type: 'stop', z: 0, at: now, planner: true }; // renewed until someone sends another
       }
     } else if (run && hoverCmd) {
       sup.z += (sup.setpoint.z - sup.z) * (1 - Math.exp(-dt / 0.35));

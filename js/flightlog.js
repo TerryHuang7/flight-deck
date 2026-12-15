@@ -116,7 +116,7 @@ export class PageFlightRecorder {
       else if (s === FlightState.LANDING) this._event(now, 'landing');
       else if (s === FlightState.STOPPED) this._event(now, 'stop');
       else if (s === FlightState.LOST) this._event(now, 'note', 'radio link lost');
-      else if (s === FlightState.IDLE && this.state === FlightState.LANDING) this._event(now, 'landed');
+      else if ((s === FlightState.IDLE || s === FlightState.SETTLING) && this.state === FlightState.LANDING) this._event(now, 'landed');
       if (s === FlightState.CLIMBING) this.target = page.flightTarget;
       this.state = s;
     }

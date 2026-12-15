@@ -38,6 +38,11 @@ radio) and only when the panel's checks pass: Flow deck seen, Kalman filter, bat
 on USB power, level within 5°, on the floor, supervisor ready to arm, telemetry arriving. It lands by itself on
 low battery (firmware `pm.state` low power) or when telemetry stops for 1 s.
 
+After touchdown, a drone that arms itself (2.x brushed) shows **Landed** for about 2.5 s while the page keeps sending
+the stop setpoint. The firmware calls it "flying" for 2 s after the last thrust, so a page that went quiet would
+trip its lost-link watchdog and lock the drone until a restart (`supervisor.c`). Disconnecting in that moment can
+still lock it.
+
 **Flight path** (button on the 3D view; on by itself at take-off): the camera zooms out to the room and
 draws the drone (3× its size) at its position estimate, the path since take-off, its shadow on the floor and a
 0.5 m grid. It records on every tab and stays after landing; **Clear path** starts again. It is the drone's own

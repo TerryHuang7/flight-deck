@@ -965,6 +965,36 @@ test('flight: take off, hover in place and land on the simulated Brushless', asy
   await s.disconnect();
 });
 
+test('flight: a brushed drone (arms itself) lands without locking, and takes off again', async () => {
+  const { s, fw, dev } = await flightSession({ ...SCENARIOS.brushed, sway: false });
+  await waitFor(() => !s.flight.blockers().length, 3000, () => `ready: ${s.flight.blockers().join(' | ')}`);
+  for (const round of ['first', 'second']) {
+    await s.flight.takeOff(0.5);
+    await waitFor(() => s.flight.state === FlightState.HOVERING, 8000, () => `${round} flight hovering (${s.flight.state}); ${linkDiag(s)}`);
+    s.flight.land();
+    await waitFor(() => s.flight.state === FlightState.SETTLING, 8000, () => `${round} touchdown (${s.flight.state})`);
+    const hovers = hoverPackets(dev).length;
+    await waitFor(() => s.flight.state === FlightState.IDLE, 7000, `${round} landing seen by the firmware`);
+    eq(hoverPackets(dev).length, hovers, 'only stop setpoints after touchdown');
+    eq(fw.sup.motors, 0, 'motors off');
+    // Nothing is sent now: longer than the firmware's 2 s watchdog and its 3 s landing timeout.
+    await sleep(3500);
+    assert(!s.flight.locked && fw.sup.state !== 'locked', `${round} flight: not locked (${fw.sup.state})`);
+    eq(s.flight.blockers().join(' | '), '', `ready again after the ${round} flight`);
+  }
+  eq(received(dev, Port.LOCALIZATION, 1).length, 0, 'no emergency stop');
+  await s.disconnect();
+});
+
+test('demo flight: a brushed drone is not locked after the route', async () => {
+  const { s, fw } = await flightSession({ ...SCENARIOS.brushed, sway: false });
+  fw.startDemoFlight({ timeScale: 4 });
+  await waitFor(() => fw.sup.demo === null, 20000, 'route finished');
+  await sleep(3500);
+  assert(!s.flight.locked && fw.sup.state !== 'locked', `not locked (${fw.sup.state})`);
+  await s.disconnect();
+});
+
 test('flight: STOP in the climb cuts the motors, locks the drone, and nothing follows it', async () => {
   const { s, fw, dev } = await flightSession();
   await s.flight.takeOff(1.0);
