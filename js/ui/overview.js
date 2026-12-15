@@ -6,7 +6,7 @@ import { $, el, setText, prefersReducedMotion } from './dom.js';
 import { Drone3D } from './drone3d.js';
 import { StripChart } from './stripchart.js';
 import {
-  SUPERVISOR_BITS, decodeSupervisor, deckLabel, THRESHOLDS, ESTIMATORS, CONTROLLERS,
+  SUPERVISOR_BITS, decodeSupervisor, deckLabel, THRESHOLDS, ESTIMATORS, CONTROLLERS, flowDeckState, startedDecks,
 } from '../diagnostics.js';
 
 const PM_STATES = ['on battery', 'charging', 'charged', 'low power', 'shutting down'];
@@ -285,7 +285,9 @@ export class Overview {
     this._airborne = false;
     const fitted = new Set((session.decks ?? []).filter((d) => d.value).map((d) => d.name));
     const range = Object.keys(RANGE_DECKS).find((d) => fitted.has(d));
-    this.sensors = { range: range ? RANGE_DECKS[range] : null, positioning: POSITION_DECKS.some((d) => fitted.has(d)) };
+    this.flowDeck = flowDeckState(session);
+    // A Flow deck with a dead height sensor logs a height of 0: not a measurement.
+    this.sensors = { range: range && this.flowDeck.code !== 'laser' ? RANGE_DECKS[range] : null, positioning: POSITION_DECKS.some((d) => fitted.has(d)) };
     for (const c of this.charts) c.setSource(session.telemetry);
     $('stage-empty').hidden = true;
     this.drone.alignOnNextSample();
@@ -314,9 +316,9 @@ export class Overview {
     if (mocap) {
       note.className = 'card-note';
       note.textContent = 'OptiTrack setup: the position comes from Motive through Aerostack2, and only while Aerostack2 is connected, so this page cannot show it.';
-    } else if (!this.sensors.positioning) {
+    } else if (!this.sensors.positioning || this.flowDeck.code === 'laser') {
       note.className = 'card-note warn';
-      note.textContent = 'Flow-deck setup, but no Flow deck detected. Decks are detected at power-up: fit it, then switch the drone off and on.';
+      note.textContent = `${this.flowDeck.summary}. Preflight says what to do.`;
     } else {
       note.className = 'card-note';
       note.textContent = 'The drone\'s own position estimate: what Aerostack2\'s raw odometry reads.';
@@ -385,7 +387,7 @@ export class Overview {
       rows.push(['Connected in', `${(done[1] / 1000).toFixed(1)} s (tables ${span('toc', 'params')} s, settings ${span('params', 'telemetry')} s, telemetry ${span('telemetry', 'connected')} s)`]);
     }
     $('drone-kv').replaceChildren(...rows.flatMap(([k, v]) => [el('dt', {}, k), el('dd', {}, v)]));
-    const decks = (s.decks ?? []).filter((d) => d.value).map((d) => el('span', { class: 'deck-chip' }, deckLabel(d.name)));
+    const decks = startedDecks(s.decks).map((n) => el('span', { class: 'deck-chip' }, deckLabel(n)));
     $('deck-chips').replaceChildren(...(decks.length ? decks : [el('span', { class: 'muted' }, 'No decks detected')]));
   }
 
@@ -493,7 +495,7 @@ export class Overview {
       setText('height-v', '–');
       setText('height-sub', this.setup?.id === 'optitrack'
         ? 'No range-sensor deck: normal for OptiTrack'
-        : 'No Flow deck detected: this setup needs one');
+        : this.flowDeck?.code === 'absent' ? 'No Flow deck detected: this setup needs one' : 'Flow deck not working: see Preflight');
     }
 
     // Position: only meaningful with a positioning deck.

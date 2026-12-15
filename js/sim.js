@@ -271,7 +271,7 @@ export class SimFirmware {
   _buildMemories() {
     const order = this._decksPresent();
     const mems = [{ type: MemType.EEPROM, size: 8192, data: new Uint8Array(8192) }];
-    order.forEach((name) => {
+    order.filter((name) => !(this.s.owSilent ?? []).includes(name)).forEach((name) => {
       const info = SIM_DECK_OW[name] ?? { rev: 'A', pins: 0 };
       mems.push({ type: MemType.OW, size: DECK_OW_BYTES, data: owImage(name, info.rev, info.pins, (this.s.owCorrupt ?? []).includes(name)) });
     });
@@ -564,11 +564,22 @@ export class SimFirmware {
   _buildParamToc(filler) {
     const p = [];
     const add = (group, name, ctype, value, ro = false) => p.push({ group, name, ctype, value, def: value, ro });
+    // As deck_info.c: a pin conflict or one unreadable identity memory, and no deck starts.
+    // flowFault ('laser', 'camera', 'both'): that sensor did not answer (flowdeck_v1v2.c).
+    const { flowFault, owSilent = [] } = this.s;
+    const none = this.s.deckConflict || (this.s.owCorrupt ?? []).length > 0;
+    const starts = (deck, present) => (none || owSilent.includes(deck) ? 0 : present);
     for (const [deck, present] of Object.entries(this.s.decks)) {
-      if (!(this.s.noDriver ?? []).includes(deck)) add('deck', deck, 'uint8_t', this.s.deckConflict ? 0 : present, true);
+      if ((this.s.noDriver ?? []).includes(deck)) continue;
+      const broken = deck === 'bcFlow2' && (flowFault === 'camera' || flowFault === 'both');
+      add('deck', deck, 'uint8_t', broken ? 0 : starts(deck, present), true);
+    }
+    if (!('bcZRanger2' in this.s.decks)) {
+      const broken = flowFault === 'laser' || flowFault === 'both';
+      add('deck', 'bcZRanger2', 'uint8_t', broken ? 0 : starts('bcFlow2', this.s.decks.bcFlow2 ?? 0), true);
     }
     if (this.s.decks.bcFlow2) add('motion', 'disable', 'uint8_t', 0);
-    add('system', 'selftestPassed', 'int8_t', this.s.selftest, true);
+    add('system', 'selftestPassed', 'int8_t', flowFault ? 0 : this.s.selftest, true);
     add('cpu', 'id0', 'uint32_t', 0x0031003a, true);
     add('cpu', 'id1', 'uint32_t', 0x3236510f, true);
     add('cpu', 'id2', 'uint32_t', 0x34363833, true);
@@ -647,6 +658,7 @@ export class SimFirmware {
     const n = (sigma) => (this.rand() - 0.5) * 2 * sigma;
     const s = this.s;
     const sup = this.sup;
+    if (name === 'range.zrange' && (s.flowFault === 'laser' || s.flowFault === 'both')) return 0;
     if (sup) {
       // Under the flight model the drone sits on the floor or flies: no hands on it.
       switch (name) {

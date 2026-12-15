@@ -178,6 +178,15 @@ export function decodeSupervisor(bits) {
   return SUPERVISOR_BITS.map((label, i) => ({ label, set: ((bits >> i) & 1) === 1 }));
 }
 
+/**
+ * Names of the decks whose driver started, from [{name, value}] of the `deck` parameters.
+ * The Flow deck's height sensor sets the Z-ranger's flag too: that is not another deck.
+ */
+export function startedDecks(flags) {
+  const names = (flags ?? []).filter((d) => d.value).map((d) => d.name);
+  return names.some((n) => FLOW_DECKS.includes(n)) ? names.filter((n) => !Object.values(FLOW_LASER).includes(n)) : names;
+}
+
 export function deckLabel(paramName) {
   return DECK_NAMES[paramName] ?? paramName;
 }
@@ -281,19 +290,111 @@ export function checkSupervisor(ctx) {
 /** The firmware's power-up pin check (deck_info.c checkPeriphAndGpioConflicts). */
 export const DECK_CONFLICT_LINE = /conflicts with a previously enumerated deck driver/i;
 
+const FLOW_DECKS = ['bcFlow2', 'bcFlow'];
+/** Height readings from here up are outliers to the firmware (zranger2.c RANGE_OUTLIER_LIMIT). */
+const FLOW_RANGE_LIMIT_MM = 5000;
+/** The height sensor's own driver flag: the Flow deck driver starts it first (flowdeck_v1v2.c). */
+const FLOW_LASER = Object.freeze({ bcFlow2: 'bcZRanger2', bcFlow: 'bcZRanger' });
+const FLOW_RESEAT = 'Switch off, reseat the deck (pins straight, fully in), switch on.';
+const FLOW_SWAP = 'Still failing? Try it on another drone: that tells a bad deck from a bad connector.';
+
+/**
+ * What exactly is the matter with the Flow deck, from what the drone reports:
+ *   1. the deck's ID chip (1-wire memory), read at power-up: is a deck connected at all?
+ *   2. deck.bcZRanger2 (v1: bcZRanger): did its laser height sensor answer?
+ *   3. deck.bcFlow2 (v1: bcFlow): did its floor camera answer with the right chip id?
+ * flowdeck_v1v2.c starts 2 and then 3 and sets each flag on its own, so a deck with
+ * one broken sensor shows which. The firmware starts no deck at all when any deck's ID
+ * chip is unreadable or two decks conflict (deck_info.c). Same in 2024.10.2 and 2025.02.
+ *
+ * @param {{decks, deckInventory, console}} src a session or a check context
+ * @returns {{code, ok, summary, fix, rows}} ok: both sensors started. rows: what was found, for a card
+ */
+export function flowDeckState(src) {
+  const flags = new Map((src.decks ?? []).map((d) => [d.name, d]));
+  const on = (n) => !!flags.get(n)?.value;
+  const unread = (n) => !!flags.get(n)?.error;
+  const inv = src.deckInventory?.decks ?? null;
+  const chip = inv?.find((d) => d.ok && FLOW_DECKS.includes(d.name));
+  const badChip = chip ? null : inv?.find((d) => !d.ok && (!d.name || FLOW_DECKS.includes(d.name)));
+  const name = FLOW_DECKS.find(on) ?? chip?.name ?? 'bcFlow2';
+  const laser = FLOW_LASER[name];
+  const camOn = on(name);
+  const laserKnown = flags.has(laser) && !unread(laser);
+  const laserOn = laserKnown && on(laser);
+
+  const sensor = (known, ok) => (!known ? 'not known' : ok ? 'answered at power-up' : 'NO answer at power-up');
+  const rows = [
+    ['Deck ID chip', chip ? `found: ${deckLabel(chip.name)}, rev ${chip.revision ?? '?'}`
+      : badChip ? `answers, but unreadable (${badChip.problem})`
+        : !inv ? 'could not be read'
+          : `no signal (${inv.length ? `${inv.length} other deck${inv.length > 1 ? 's' : ''} found` : 'no deck found at all'})`],
+    ['Height sensor (laser)', sensor(laserKnown, laserOn)],
+    ['Floor camera', sensor(flags.has(name) && !unread(name), camOn)],
+  ];
+  const out = (code, summary, fix = '') => ({
+    code, ok: code === 'ok', summary, fix, rows: fix ? [...rows, ['What to do', fix]] : rows,
+  });
+  const anyStarted = [...flags.values()].some((d) => d.value);
+  const selftest = ' The drone also fails its power-up self-test because of it.';
+
+  if (!src.decks) return out('unknown', 'This firmware does not report its decks, so the Flow deck cannot be checked');
+  if (camOn) {
+    if (laserKnown && !laserOn) {
+      return out('laser', 'Flow deck detected, but its height sensor is not working (the floor camera is)',
+        `Check for dirt or damage on the small laser sensor. ${FLOW_RESEAT} ${FLOW_SWAP}${selftest}`);
+    }
+    return out('ok', 'Flow deck detected, height sensor and floor camera both started');
+  }
+  if (unread(name)) {
+    return out('unread', 'Flow deck not checked: the radio could not read its state',
+      'This says nothing about the deck. Move closer, then press Disconnect and Connect.');
+  }
+  if (chip) {
+    if (!flags.has(name)) return out('nodriver', 'Flow deck detected, but this firmware has no driver for it', 'Update the drone\'s firmware with cfclient.');
+    const otherBad = inv.find((d) => !d.ok);
+    const conflict = pinConflicts(inv).length > 0 || (src.console ?? []).some((l) => DECK_CONFLICT_LINE.test(l));
+    if (!anyStarted && (otherBad || conflict)) {
+      const culprit = !otherBad ? 'two decks conflict' : `${otherBad.name ? `the ${deckLabel(otherBad.name)}` : 'another deck'} has an unreadable ID chip`;
+      return out('blocked', `Flow deck detected, but the drone started no decks because ${culprit}`,
+        'The Flow deck itself may be fine. Switch off, take the other decks off, switch on and check again.');
+    }
+    if (laserOn) {
+      return out('camera', 'Flow deck detected, but its floor camera is not working (the height sensor is)',
+        `${FLOW_RESEAT} ${FLOW_SWAP}${selftest}`);
+    }
+    return out('dead', laserKnown ? 'Flow deck detected, but neither of its sensors answers' : 'Flow deck detected, but its floor camera does not answer',
+      `${FLOW_RESEAT} ${FLOW_SWAP}${selftest}`);
+  }
+  if (badChip) {
+    return out('unreadable', `${badChip.name ? 'Flow deck' : 'A deck'} detected, but its ID chip is unreadable${anyStarted ? '' : ', so the drone started no decks'}`,
+      `${badChip.name ? '' : 'It may be the Flow deck. '}Usually a poor contact. ${FLOW_RESEAT} ${FLOW_SWAP}`);
+  }
+  if (!inv) {
+    return out('unsure', 'Flow deck not running, and its ID chip could not be read: missing and broken look the same',
+      `Press Disconnect and Connect to read it again. If it stays: ${FLOW_RESEAT}`);
+  }
+  return out('absent', 'No Flow deck detected: no signal from its ID chip',
+    `If it is fitted, it has no contact or was added after power-up. ${FLOW_RESEAT} ${FLOW_SWAP}`);
+}
+
 export function checkDecks(ctx) {
   const inv = ctx.deckInventory;
   const params = new Map((ctx.decks ?? []).map((d) => [d.name, d.value]));
   const expected = ctx.expectedDecks ?? [];
+  const flow = flowDeckState(ctx);
+  // Either version of the Flow deck will do.
+  const has = (set, e) => set.has(e) || (FLOW_DECKS.includes(e) && FLOW_DECKS.some((f) => set.has(f)));
   const conflictLine = (ctx.console ?? []).find((l) => DECK_CONFLICT_LINE.test(l));
   const why = 'Each deck carries a small memory with its name, revision and the connector pins it drives; the firmware reads them at power-up to start the deck drivers. A deck that is missing or unreadable is usually badly seated (bent or misaligned pins) or was fitted after power-up: decks are only read at power-up. If two decks drive the same pin, the firmware starts no deck at all.';
   if (!inv?.decks) {
     // No identity memories (the read failed): the drivers' parameters only.
     if (!ctx.decks) return result('decks', 'Decks', Status.NA, 'Firmware exposes no deck information');
-    const started = ctx.decks.filter((d) => d.value).map((d) => deckLabel(d.name));
-    const missing = expected.filter((e) => !params.get(e));
+    const started = startedDecks(ctx.decks).map(deckLabel);
+    const running = new Set(ctx.decks.filter((d) => d.value).map((d) => d.name));
+    const missing = expected.filter((e) => !has(running, e));
     return result('decks', 'Decks', missing.length ? Status.FAIL : started.length ? Status.PASS : Status.WARN,
-      missing.length ? `Missing: ${missing.map(deckLabel).join(', ')}` : started.length ? `${started.length} deck driver(s) started` : 'No deck drivers started',
+      missing.length ? `Not running: ${missing.map(deckLabel).join(', ')}` : started.length ? `${started.length} deck driver(s) started` : 'No deck drivers started',
       [['Started', started.join(', ') || 'none'], ['Deck memories', inv?.error ? `not readable: ${inv.error}` : 'not read']], why);
   }
   const problems = [];
@@ -310,6 +411,9 @@ export function checkDecks(ctx) {
     if (!d.name || !params.has(d.name)) {
       driver = 'no driver for it in this firmware';
       warnings.push(`${label}: no driver in this firmware`);
+    } else if (FLOW_DECKS.includes(d.name) && ['laser', 'camera', 'dead', 'unread'].includes(flow.code)) {
+      driver = { laser: 'height sensor NOT working', camera: 'floor camera NOT working', dead: 'sensors NOT answering', unread: 'state not read' }[flow.code];
+      (flow.code === 'unread' ? warnings : problems).push(flow.summary);
     } else if (params.get(d.name)) {
       driver = 'driver running';
     } else {
@@ -321,8 +425,9 @@ export function checkDecks(ctx) {
   }
   for (const c of pinConflicts(inv.decks)) problems.push(`${c.decks.join(' and ')} both drive ${c.pin}`);
   if (conflictLine) problems.push('the firmware found a pin conflict at power-up and started no deck');
-  const fitted = new Set(inv.decks.filter((d) => d.ok).map((d) => d.name));
-  const missing = expected.filter((e) => !fitted.has(e));
+  // An unreadable deck is already listed as that: it is not missing.
+  const fitted = new Set(inv.decks.map((d) => d.name).filter(Boolean));
+  const missing = expected.filter((e) => !has(fitted, e));
   if (missing.length) problems.push(`missing: ${missing.map(deckLabel).join(', ')}`);
   if (!inv.decks.length) details.push(['Found', 'no decks']);
   if (expected.length) details.push(['Expected', expected.map(deckLabel).join(', ')]);
@@ -401,8 +506,6 @@ export function checkTuning(ctx) {
     why);
 }
 
-const FLOW_DECKS = ['bcFlow', 'bcFlow2'];
-
 /**
  * What the selected flight setup needs from the drone, as far as the drone can tell.
  * ctx.setup: a SETUPS entry (setups.js)
@@ -421,16 +524,29 @@ export function checkSetup(ctx) {
   const title = `Setup: ${s.label}`;
   if (s.id === 'flow') {
     const why = 'With raw odometry the drone flies on its own Kalman estimate, built from the Flow deck\'s height and floor-motion sensors. Without the deck it has no position at all. The firmware selects the Kalman filter at power-up because the Flow deck driver requires it (flowdeck_v1v2.c); Aerostack2 also selects it when it connects.';
-    details.unshift(['Flow deck', hasFlow ? 'detected' : 'NOT detected'], ['Estimator now', estName]);
-    if (!hasFlow) {
-      return result('setup', title, Status.FAIL, 'No Flow deck detected: this setup cannot estimate position', details,
-        `${why} Decks are detected only at power-up: fit the deck, then switch the drone off and on.`);
+    const flow = flowDeckState(ctx);
+    const rows = [...flow.rows];
+    if (flow.ok) {
+      const mm = ctx.telemetry?.get('range.zrange');
+      const squal = ctx.telemetry?.get('motion.squal');
+      rows.push(['Reading now', `${Number.isFinite(mm) ? `height ${(mm / 10).toFixed(1)} cm` : 'no height yet'}, ${Number.isFinite(squal) ? `floor texture ${Math.round(squal)} (low is normal on the floor)` : 'no camera data yet'}`]);
+    }
+    details.unshift(...rows, ['Estimator now', estName]);
+    if (!flow.ok) {
+      const unknown = ['unknown', 'unread'].includes(flow.code);
+      return result('setup', title, unknown ? Status.WARN : Status.FAIL, flow.summary, details, why);
+    }
+    const mm = ctx.telemetry?.get('range.zrange');
+    if (mm >= FLOW_RANGE_LIMIT_MM) {
+      return result('setup', title, Status.WARN, `Flow deck detected, but its height reading is impossible (${(mm / 1000).toFixed(1)} m on the floor)`, details,
+        `${why} The laser sees nothing to measure: clean it and check that nothing covers it.`);
     }
     if (est !== 2) {
       return result('setup', title, Status.WARN, `Flow deck fitted, but the estimator is ${estName}`, details,
         `${why} Something changed stabilizer.estimator after power-up. Aerostack2 sets Kalman when it connects; a cflib script may not.`);
     }
-    return result('setup', title, Status.PASS, 'Flow deck fitted and the Kalman filter running', details, why);
+    return result('setup', title, Status.PASS, 'Flow deck: both sensors started, Kalman filter running', details,
+      `${why} Started is not the same as measuring well: run the Flow deck test below before flying.`);
   }
   // OptiTrack: the drone cannot see Motive; check what it can, and how level it sits.
   const why = 'Aerostack2\'s mocap_pose plugin reads the rigid body from the arena\'s OptiTrack stream and sends it to the drone. It takes its reference (earth to map) from the first OptiTrack frame, tilt included, so Aerostack2 must start with the drone level; the mission refuses more than 5 degrees. This page cannot see Motive: tick the checklist below.';

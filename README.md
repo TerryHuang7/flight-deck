@@ -211,6 +211,22 @@ Aerostack2's take-off and go-to send their goal as the setpoint, not a path.
 path, down, back, land) by itself, like an onboard trajectory, to show the flight path view. The page sends it
 no movement commands, so the real-flight rules are unchanged. Land and STOP work during it.
 
+**Flow deck state** (Preflight, Take off, Overview; `flowDeckState` in `js/diagnostics.js`): instead of only
+"detected" or not, the page combines the deck's ID chip, the laser's flag (`deck.bcZRanger2`) and the floor
+camera's flag (`deck.bcFlow2`), which `flowdeck_v1v2.c` sets separately:
+
+| What Preflight says | What the drone reported |
+|---|---|
+| No Flow deck detected: no signal | no ID chip: not fitted, no contact, or fitted after power-up |
+| Detected, but its ID chip is unreadable | a chip answers with damaged data (usually poor contact) |
+| Detected, but the floor camera is not working | ID chip and laser answer, camera does not |
+| Detected, but the height sensor is not working | ID chip and camera answer, laser does not |
+| Detected, but neither sensor answers | only the ID chip answers |
+| Detected, but the drone started no decks | another deck is unreadable or conflicts (`deck_info.c`) |
+| Not checked: the radio could not read its state | a failed read, shown as a warning, not as a missing deck |
+
+Take off needs both sensors started. These states are tested on the simulated drone only.
+
 **Decks on the board** (Preflight): every Crazyflie deck carries a small 1-wire memory with its identity
 (firmware `docs/functional-areas/deck_memory_format.md`): VID/PID, board name, revision, and which expansion-port
 pins it drives low and high. The page reads them all and checks each one's checksums. Per deck it reports the

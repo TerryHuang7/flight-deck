@@ -25,7 +25,7 @@ import { FLIGHT, FlightState, FlightError } from '../js/flight.js';
 import { parseDeckOw, pinsDriven, pinConflicts, parseDeckMemory } from '../js/decks.js';
 import { FlowDeckTest, LedRingTest, checkAiDeck, LEDRING_TEST_EFFECT } from '../js/decktests.js';
 import { owImage } from '../js/sim.js';
-import { checkDecks, evalRangerTest } from '../js/diagnostics.js';
+import { checkDecks, checkSetup, flowDeckState, evalRangerTest } from '../js/diagnostics.js';
 import { Drone3D } from '../js/ui/drone3d.js';
 import { analyseFlight, checkLog, speeds, swarmGroups, LOG_FORMAT } from '../js/review.js';
 import { ReviewView } from '../js/ui/review-view.js';
@@ -644,6 +644,59 @@ test('decks: damaged memory, no driver, pin conflict and an AI deck in its bootl
   const ai = checkAiDeck(s.context());
   assert(ai.status === Status.FAIL && /GAP8/.test(ai.summary), `AI deck GAP8 in bootloader: ${ai.summary}`);
   await s.disconnect();
+});
+
+test('Flow deck: missing, no contact, broken camera, broken laser and a blocked start are told apart', async () => {
+  const B = SCENARIOS.brushless;
+  const cases = [
+    // [scenario, code, setup summary, what the deck card must say, blocks take-off]
+    [B, 'ok', /both sensors started/, /on the board/],
+    [{ ...B, owSilent: ['bcFlow2'] }, 'absent', /No Flow deck detected: no signal/, /missing: Flow deck v2/],
+    [{ ...B, owCorrupt: ['bcFlow2'] }, 'unreadable', /ID chip is unreadable/, /Flow deck v2: memory unreadable/],
+    [{ ...B, flowFault: 'camera' }, 'camera', /floor camera is not working \(the height sensor is\)/, /floor camera is not working/],
+    [{ ...B, flowFault: 'laser' }, 'laser', /height sensor is not working \(the floor camera is\)/, /height sensor is not working/],
+    [{ ...B, flowFault: 'both' }, 'dead', /neither of its sensors answers/, /neither of its sensors/],
+    [{ ...B, owCorrupt: ['bcMultiranger'] }, 'blocked', /started no decks because the Multi-ranger deck has an unreadable ID chip/, /Multi-ranger deck: memory unreadable/],
+    [{ ...B, noDriver: ['bcFlow2'] }, 'nodriver', /no driver for it/, /no driver in this firmware/],
+  ];
+  for (const [scenario, code, setupText, deckText] of cases) {
+    clearTocCache();
+    const { s, dev } = await flightSession({ ...scenario, sway: false }, 'flow');
+    const ctx = s.context();
+    const state = flowDeckState(s);
+    eq(state.code, code, `state (${state.summary})`);
+    const setup = checkSetup(ctx);
+    eq(setup.status, code === 'ok' ? Status.PASS : Status.FAIL, `${code}: setup check (${setup.summary})`);
+    assert(setupText.test(setup.summary), `${code}: setup says "${setup.summary}"`);
+    assert(['Deck ID chip', 'Height sensor (laser)', 'Floor camera'].every((k) => setup.details.some(([d]) => d === k)), `${code}: a row per part`);
+    eq(setup.details.some(([d]) => d === 'What to do'), code !== 'ok', `${code}: says what to do`);
+    const decks = checkDecks(ctx);
+    assert(deckText.test(decks.summary), `${code}: deck check says "${decks.summary}"`);
+    const why = s.flight.blockers();
+    eq(why.some((b) => b.startsWith(state.summary)), code !== 'ok', `${code}: take-off ${why.join(' | ') || 'allowed'}`);
+    if (code !== 'ok') {
+      await rejects(s.flight.takeOff(0.5), FlightError, `${code}: take-off refused`);
+      eq(received(dev, Port.PLATFORM, 0).length, 0, `${code}: nothing armed`);
+    }
+    await s.disconnect();
+  }
+  clearTocCache();
+});
+
+test('Flow deck: a failed radio read is not reported as a missing deck, and a Flow deck v1 counts', () => {
+  const chip = (name) => ({ ok: true, name, revision: 'B', usedPins: 0 });
+  const src = (decks, inv) => ({ decks, deckInventory: { decks: inv }, console: [], setup: SETUPS.flow, expectedDecks: ['bcFlow2'], stabilizer: { estimator: 2 } });
+  const unread = src([{ name: 'bcFlow2', value: 0, error: true }, { name: 'bcZRanger2', value: 1 }], [chip('bcFlow2')]);
+  eq(flowDeckState(unread).code, 'unread', 'flag not read');
+  eq(checkSetup(unread).status, Status.WARN, 'not read: a warning, not a failure');
+  eq(checkDecks(unread).status, Status.WARN, 'deck card too');
+  const noInv = { ...src([{ name: 'bcFlow2', value: 0 }], []), deckInventory: { error: 'timeout', decks: null } };
+  eq(flowDeckState(noInv).code, 'unsure', 'ID chips not read: cannot tell missing from broken');
+  const v1 = src([{ name: 'bcFlow', value: 1 }, { name: 'bcZRanger', value: 1 }, { name: 'bcFlow2', value: 0 }], [chip('bcFlow')]);
+  eq(flowDeckState(v1).code, 'ok', 'v1 works');
+  eq(checkDecks(v1).status, Status.PASS, `v1 is not "missing v2" (${checkDecks(v1).summary})`);
+  const far = { ...src([{ name: 'bcFlow2', value: 1 }, { name: 'bcZRanger2', value: 1 }], [chip('bcFlow2')]), telemetry: { get: (n) => (n === 'range.zrange' ? 8190 : 10) } };
+  eq(checkSetup(far).status, Status.WARN, 'an impossible height is flagged');
 });
 
 /** The simulated student does what the Flow deck test asks, then Measure is pressed. */

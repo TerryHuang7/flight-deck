@@ -17,7 +17,7 @@ import { Crazyradio, DataRate } from './crazyradio.js';
 import { SharedRadio } from './radioshare.js';
 import { Crazyflie } from './crazyflie.js';
 import { parseRadioUri } from './crtp.js';
-import { THRESHOLDS, deckLabel } from './diagnostics.js';
+import { THRESHOLDS, deckLabel, startedDecks } from './diagnostics.js';
 
 /** One log block per drone: 19 bytes at 10 Hz, inside one packet. */
 export const FLEET_LOG = Object.freeze({
@@ -151,7 +151,7 @@ export class FleetSession extends EventTarget {
       const deckParams = cf.paramsInGroup('deck');
       const names = [...deckParams.map((p) => p.fullName), 'system.selftestPassed'].filter((n) => cf.hasParam(n));
       const { values } = await cf.readParams(names);
-      m.decks = deckParams.filter((p) => Number(values.get(p.fullName))).map((p) => deckLabel(p.name));
+      m.decks = startedDecks(deckParams.map((p) => ({ name: p.name, value: Number(values.get(p.fullName)) }))).map(deckLabel);
       if (values.has('system.selftestPassed')) m.selftest = Number(values.get('system.selftestPassed')) !== 0;
       m.info = cf.info;
       await this._startTelemetry(m);

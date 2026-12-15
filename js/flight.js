@@ -25,6 +25,7 @@
 
 import { hoverSetpoint, Port } from './crtp.js';
 import { MAX_HOVER_Z_M } from './safety.js';
+import { flowDeckState } from './diagnostics.js';
 
 export const FLIGHT = Object.freeze({
   heights: [0.5, 0.7, 1.0],
@@ -62,7 +63,6 @@ const supBit = (info, b) => Number.isFinite(info) && ((info >> b) & 1) === 1;
 // pm.state values (hal/interface/pm.h PMStates).
 const PM = Object.freeze({ charging: 1, charged: 2, lowPower: 3, shutDown: 4 });
 
-const FLOW_DECKS = ['bcFlow2', 'bcFlow'];
 const isSetpointPacket = (bytes) => bytes[0] >> 4 === Port.COMMANDER_GENERIC;
 
 export class FlightError extends Error {}
@@ -121,13 +121,15 @@ export class FlightControl extends EventTarget {
     if (this.active) return ['A flight is in progress.'];
     const tel = s.telemetry;
     const out = [];
+    const flow = optitrack ? null : flowDeckState(s);
     if (!optitrack && s.setup?.id !== 'flow') {
       out.push('Switch to the Flow deck setup. With OptiTrack the drone gets its position from Aerostack2, which cannot run while this page has the radio.');
     }
     if (optitrack) {
       // Position from OptiTrack: mission_autofly.py checks the stream before it arms.
-    } else if (!s.decks?.some((d) => FLOW_DECKS.includes(d.name) && d.value)) {
-      out.push('No Flow deck detected: fit one and restart the drone (decks are found at power-up).');
+    } else if (!flow.ok) {
+      // Both sensors must have started: without the laser the height is a guess.
+      out.push(`${flow.summary}. See Preflight.`);
     } else if (s.stabilizer.estimator !== 2) {
       out.push(s.stabilizer.estimator === undefined
         ? 'Could not read which estimator runs (stabilizer.estimator).'

@@ -116,7 +116,7 @@ export async function readDeckInventory(cf) {
     try {
       decks.push({ serial: m.serial, ...parseDeckOw(await cf.readMemory(m.id, 0, Math.min(m.size || DECK_OW_BYTES, DECK_OW_BYTES))) });
     } catch (e) {
-      decks.push({ serial: m.serial, ok: false, problem: `memory could not be read (${e.message})` });
+      decks.push({ serial: m.serial, ok: false, problem: `could not be read: ${e.message}` });
     }
   }
   let deckMemory = null;
