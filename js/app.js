@@ -328,6 +328,8 @@ async function connect(device, how) {
   s.addEventListener('telemetry', (e) => recorder.feed(e.detail, performance.now(), {
     flightState: s.flight.state,
     flightTarget: s.flight.target,
+    flightKeys: s.flight.drivable ? s.flight.keysText(performance.now()) : null,
+    flightHome: s.flight.home,
     demoPhase: demoPhase(),
     demoKind: demoFirmware?.demoFlightKind,
     demoHeight: demoFirmware?.sup?.demo?.hover,
@@ -858,6 +860,34 @@ function renderAs2Dock() {
 let whySince = 0; // when Take off last became blocked
 const WHY_DELAY_MS = 800; // a hiccup in the telemetry must not make the list flash
 
+// The flight panel stays at the bottom right of what is visible, however the page is scrolled
+// or zoomed: it is position: fixed, and this measures where it really is and corrects the
+// rest. A pinch zoom (trackpad, touch) or a transformed ancestor makes a fixed element slide
+// with the page and leave the screen.
+let dockShift = { x: 0, y: 0, k: 1 };
+function pinDock() {
+  const dock = $('flight-dock');
+  if (dock.hidden) return;
+  const vv = window.visualViewport;
+  const root = document.documentElement;
+  const zoomed = !!vv && vv.scale > 1.01;
+  const k = zoomed ? 1 / vv.scale : 1;
+  const right = zoomed ? vv.offsetLeft + vv.width : root.clientWidth;
+  const bottom = zoomed ? vv.offsetTop + vv.height : root.clientHeight;
+  const css = getComputedStyle(dock);
+  const r = dock.getBoundingClientRect();
+  const x = dockShift.x + right - parseFloat(css.right) * k - r.right;
+  const y = dockShift.y + bottom - parseFloat(css.bottom) * k - r.bottom;
+  if (Math.abs(x - dockShift.x) < 1 && Math.abs(y - dockShift.y) < 1 && k === dockShift.k) return;
+  const home = !zoomed && Math.abs(x) < 1 && Math.abs(y) < 1;
+  dockShift = home ? { x: 0, y: 0, k: 1 } : { x, y, k };
+  dock.style.transform = home ? '' : `translate(${x}px, ${y}px) scale(${k})`;
+}
+for (const ev of ['resize', 'scroll']) {
+  window.addEventListener(ev, pinDock, { passive: true });
+  window.visualViewport?.addEventListener(ev, pinDock);
+}
+
 /** Every reason Take off is gray, listed above the buttons (none: hidden). */
 function showWhy(reasons, title = 'Take off is off because:') {
   const now = performance.now();
@@ -877,6 +907,7 @@ function showWhy(reasons, title = 'Take off is off because:') {
   // Notices and the page's end keep clear of the dock, however tall the list is.
   const h = `${$('flight-dock').offsetHeight}px`;
   if (document.body.style.getPropertyValue('--dock-h') !== h) document.body.style.setProperty('--dock-h', h);
+  pinDock();
 }
 
 function renderDock() {
@@ -938,6 +969,7 @@ function renderDock() {
       ? 'Simulated: in the OptiTrack setup Aerostack2 flies it (mission_autofly.py --hold). Land, or STOP (Space).'
       : 'Simulated: the route of mission_autofly.py. Land, or STOP (Space).';
   }
+  else if (f.drivable) detail = 'Keyboard: W A S D move · Q E turn · R F height, within 1 m. Space = STOP.';
   else if (f.streaming) detail = `Measured ${Number.isFinite(z) ? z.toFixed(2) : '–'} m. Space = STOP.`;
   else if (f.state === FlightState.SETTLING) detail = 'Motors off. Wait a moment before you pick it up or disconnect.';
   else if (f.active) detail = 'Propellers may spin: keep clear. Space = STOP.';
@@ -951,7 +983,7 @@ function renderDock() {
     detail = `Ready: ${as2?.status?.optitrack ? `OptiTrack sees ${as2.status.optitrack.body}. ` : ''}`
       + `Aerostack2 takes off to ${Number($('fd-height').value).toFixed(1)} m (mission_autofly.py) and hovers until Land or STOP.`;
   }
-  else detail = `Ready: climbs to ${Number($('fd-height').value).toFixed(1)} m and hovers in place until Land or STOP.`;
+  else detail = `Ready: climbs to ${Number($('fd-height').value).toFixed(1)} m and hovers. Then fly it with the keyboard, until Land or STOP.`;
   setText('fd-detail', detail);
   showWhy(active ? [] : blockers);
 
@@ -1792,11 +1824,12 @@ async function copyAs2Config() {
   }
 }
 
-// ------------------------------------------------------------------ keyboard driving (OptiTrack)
+// ------------------------------------------------------------------ keyboard driving
 // W/S forward/back and A/D left/right in the drone's own directions, R/F up/down, Q/E turn.
 // The page only says which keys are down: mission_autofly.py --drive sets the speeds, keeps
 // the drone within 1 m of its take-off point and 0.3 to 1.0 m high, and counts a key state
-// older than 0.3 s as released (so a page that stops sending stops the drone).
+// older than 0.3 s as released (so a page that stops sending stops the drone). In the Flow
+// deck setup the page flies the drone itself: flight.js DRIVE holds the same limits.
 const DRIVE_KEYS = Object.freeze({
   KeyW: ['fwd', 1], KeyS: ['fwd', -1], KeyA: ['left', 1], KeyD: ['left', -1],
   KeyR: ['up', 1], KeyF: ['up', -1], KeyQ: ['turn', 1], KeyE: ['turn', -1],
@@ -1808,7 +1841,12 @@ let driveSentAt = 0;
 
 /** Do keys drive now? From the script's "Keyboard driving on" until Land, STOP or the end. */
 function driving() {
-  return !!as2?.flying && !!as2.status?.drive;
+  return drivingHere() || (!!as2?.flying && !!as2.status?.drive);
+}
+
+/** ...on the page's own flight (Flow deck setup), not Aerostack2's. */
+function drivingHere() {
+  return !fleet && !!session?.flight.drivable;
 }
 
 /** Tell the helper which keys are down: on every change, and every 100 ms while one is held. */
@@ -1818,7 +1856,8 @@ function sendDrive(force = false) {
   const text = `${c.fwd} ${c.left} ${c.up} ${c.turn}`;
   const now = performance.now();
   if (force || text !== driveSent || (text !== '0 0 0 0' && now - driveSentAt >= DRIVE_REPEAT_MS)) {
-    as2?.drive(c);
+    if (drivingHere()) session.flight.drive(c);
+    else as2?.drive(c);
     driveSent = text;
     driveSentAt = now;
   }

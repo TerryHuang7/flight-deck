@@ -35,11 +35,17 @@ const DATA_ENDPOINT = 1;
 // with an IN (status + ACK payload) within its retry budget (ARC 3 x ARD 250 us
 // plus airtime, well under 10 ms), so 1 s means the dongle is gone, not slow.
 const USB_TIMEOUT_MS = 1000;
+// After a freeze of the page (garbage collection, a busy laptop) the timer above can run
+// before a reply that has been waiting all along. Giving up then would drop a healthy link,
+// in flight too, so the reply gets this much longer to be delivered.
+const USB_GRACE_MS = 250;
 
 function withTimeout(promise, ms, what) {
   let timer;
   const timeout = new Promise((_, reject) => {
-    timer = setTimeout(() => reject(new Error(`${what} timed out after ${ms} ms`)), ms);
+    timer = setTimeout(() => {
+      timer = setTimeout(() => reject(new Error(`${what} timed out after ${ms} ms`)), USB_GRACE_MS);
+    }, ms);
   });
   return Promise.race([promise, timeout]).finally(() => clearTimeout(timer));
 }

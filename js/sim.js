@@ -313,7 +313,7 @@ export class SimFirmware {
       lastThrustAt: (bits & 0x10) ? now : 0,
       landedAt: 0,
       setpoint: null, // {type: 'hover'|'stop', z, at}
-      x: 0, y: 0, z: 0, vz: 0, motors: 0, last: now,
+      x: 0, y: 0, z: 0, vz: 0, vx: 0, vy: 0, yaw: 0, motors: 0, last: now, // yaw: turned since take-off, deg
       demo: null, // the demo route in progress (startDemoFlight)
     };
     return this.sup;
@@ -333,7 +333,7 @@ export class SimFirmware {
     if ((!mocap && !this.s.decks.bcFlow2) || (sup.state !== 'passed' && sup.state !== 'ready') || sup.demo) return false;
     const t = (this.now() - this.t0) / 1000;
     sup.armed = true;
-    sup.demo = { t0: this.now(), timeScale, yaw0: this.attitude(t).yaw * DEG, x0: sup.x, y0: sup.y, landFrom: null, phase: DEMO_SPINUP, hover, mocap };
+    sup.demo = { t0: this.now(), timeScale, yaw0: (this.attitude(t).yaw + sup.yaw) * DEG, x0: sup.x, y0: sup.y, landFrom: null, phase: DEMO_SPINUP, hover, mocap };
     this._stepFlight();
     return true;
   }
@@ -426,7 +426,7 @@ export class SimFirmware {
     } else if (port === Port.COMMANDER_GENERIC && channel === 0) {
       if (sup.state === 'locked') return;
       const hover = decodeHoverSetpoint(d);
-      if (hover) sup.setpoint = { type: 'hover', z: hover.z, at: this.now() };
+      if (hover) sup.setpoint = { type: 'hover', z: hover.z, vx: hover.vx, vy: hover.vy, yawrate: hover.yawrate, at: this.now() };
       else if (d[0] === 0) sup.setpoint = { type: 'stop', z: 0, at: this.now() };
     }
     this._stepFlight();
@@ -506,9 +506,19 @@ export class SimFirmware {
     } else if (run && hoverCmd) {
       sup.z += (sup.setpoint.z - sup.z) * (1 - Math.exp(-dt / 0.35));
       sup.vz = 0;
+      // Velocities in the drone's own directions; type 5 turns clockwise for a positive yaw rate.
+      const k = 1 - Math.exp(-dt / 0.2);
+      sup.vx += ((sup.setpoint.vx ?? 0) - sup.vx) * k;
+      sup.vy += ((sup.setpoint.vy ?? 0) - sup.vy) * k;
+      sup.yaw -= (sup.setpoint.yawrate ?? 0) * dt;
+      const h = (this.attitude((now - this.t0) / 1000).yaw + sup.yaw) * DEG;
+      sup.x += (sup.vx * Math.cos(h) - sup.vy * Math.sin(h)) * dt;
+      sup.y += (sup.vx * Math.sin(h) + sup.vy * Math.cos(h)) * dt;
     } else {
       sup.vz -= 9.81 * dt;
       sup.z += sup.vz * dt;
+      sup.vx = 0;
+      sup.vy = 0;
     }
     if (sup.z <= 0) {
       sup.z = 0;
@@ -710,7 +720,7 @@ export class SimFirmware {
       case 'gyro.z': return att.rates[2] + n(0.3);
       case 'stabilizer.roll': return att.roll + n(0.05);
       case 'stabilizer.pitch': return att.pitch + n(0.05);
-      case 'stabilizer.yaw': return att.yaw + n(0.05);
+      case 'stabilizer.yaw': return wrapPi((att.yaw + (sup?.yaw ?? 0)) * DEG) / DEG + n(0.05);
       case 'stateEstimate.x':
       case 'stateEstimate.y': {
         // The Flow deck integrates what its camera sees; a broken one sees nothing.

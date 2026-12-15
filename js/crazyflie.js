@@ -81,7 +81,7 @@ export class Crazyflie {
     /** Write permissions, see safety.paramWriteRule. */
     this.writeMode = { instructor: false };
     /** open: a flight started by Take off is in progress (lets arm + hover through the interlock). */
-    this.flight = { open: false };
+    this.flight = { open: false, drive: false }; // drive: hovering, so keyboard setpoints may move it
     /** @type {(line:string)=>void} */
     this.onConsoleLine = () => {};
     /** @type {(name:string, value:number, source:string)=>void} */
@@ -106,7 +106,7 @@ export class Crazyflie {
 
   /** The only way a packet leaves this client. `first` puts it ahead of everything queued. */
   send(port, channel, payload, { first = false } = {}) {
-    assertPacketAllowed(port, channel, payload, { flight: this.flight.open });
+    assertPacketAllowed(port, channel, payload, { flight: this.flight.open, drive: this.flight.open && this.flight.drive });
     if (port === Port.PARAM && channel === ParamChannel.WRITE) {
       // Second check on the wire format itself, so no code path can write a
       // parameter without passing the policy (see setParam).

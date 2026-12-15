@@ -426,11 +426,15 @@
             arena's OptiTrack stream and sends it to the drone (<code>external_odom: true</code>). The page cannot see Motive, so those
             checks are a checklist.</p>
           <h3>Take off, Land, STOP</h3>
-          <p>The flight panel (bottom right, on every tab) flies one manoeuvre: <b>Take off</b> arms the drone, lets the propellers idle
-            for a second, climbs straight up to the chosen height and <b>hovers in place</b> until you press <b>Land</b> (straight down,
+          <p>The flight panel (bottom right, on every tab) flies the drone: <b>Take off</b> arms the drone, lets the propellers idle
+            for a second, climbs straight up to the chosen height and <b>hovers</b> until you press <b>Land</b> (straight down,
             then disarm) or <b>STOP</b>. Take off asks twice, so a stray click never spins the propellers.</p>
           <p><b>STOP</b> is the emergency stop that Aerostack2's kill switch sends: the motors stop at once and the drone stays
             <b>locked until you switch it off and on</b>. While the page is flying the drone, <kbd>Space</kbd> is STOP, wherever the focus is.</p>
+          <p><b>Keyboard:</b> while it hovers, <kbd>W</kbd> <kbd>S</kbd> fly forward and back, <kbd>A</kbd> <kbd>D</kbd> left and right
+            (the drone's own directions), <kbd>Q</kbd> <kbd>E</kbd> turn and <kbd>R</kbd> <kbd>F</kbd> change the height. It stays within
+            1 m of where it started hovering and 0.3 to 1.0 m high, at up to 0.3 m/s; let go and it stops. With a Flow deck this is the
+            drone's own estimate, which drifts: keep at least 2 m clear all round.</p>
           <p>In the <b>Flow deck setup</b> the page flies the drone itself: the drone estimates its own position. In the
             <b>OptiTrack setup</b> the position reaches the drone through Aerostack2, so Take off hands the drone to Aerostack2: on the
             drone laptop (Flight Deck started with <code>./start.sh</code>) it starts Aerostack2 and runs

@@ -9,9 +9,9 @@ library cflib uses). So a test through the bridge exercises the page's real radi
 link, CRTP, log, param and diagnostics code against a real Crazyflie.
 
 Safety: this process inspects every radio packet. Of the packets that can make a
-motor turn it passes only the page's one manoeuvre: arm/disarm, the stop setpoint,
-hover setpoints with no horizontal or yaw motion at 0 to 1 m, and the emergency
-stop. Memory passes for reads only (deck identity chips, deck memory). It refuses
+motor turn it passes only the page's own: arm/disarm, the stop setpoint, hover
+setpoints in place at 0 to 1 m or moving slowly (keyboard driving: up to 0.3 m/s and
+45 deg/s, at 0.3 to 1 m), and the emergency stop. Memory passes for reads only (deck identity chips, deck memory). It refuses
 the old commander port, every other generic setpoint, the high-level commander,
 every other localization packet (external pose, the emergency-stop watchdog), other
 platform commands, memory writes, the supervisor port, and
@@ -31,6 +31,7 @@ import argparse
 import asyncio
 import base64
 import json
+import math
 import struct
 import sys
 
@@ -54,6 +55,8 @@ EMERGENCY_STOP = bytes([3])  # localization generic channel, type 3 (cflib send_
 STOP_SETPOINT = bytes([0])  # generic commander type 0 (cflib send_stop_setpoint)
 HOVER_TYPE, HOVER_LEN = 5, 17  # generic commander type 5: vx, vy, yaw rate, z as float32 LE
 MAX_HOVER_Z_M = 1.0  # js/safety.js MAX_HOVER_Z_M
+DRIVE_SPEED, DRIVE_YAW_DPS, DRIVE_MIN_Z = 0.3, 45.0, 0.3  # js/safety.js DRIVE_LIMITS
+EPS = 1e-3  # float32 rounding
 PARAM_MISC_CHANNEL = 3
 PARAM_MISC_REFUSED = {0: 'set by name', 3: 'persistent store (EEPROM)', 5: 'persistent clear (EEPROM)'}
 
@@ -92,8 +95,11 @@ def refusal(packet: bytes):
             vx, vy, yawrate, z = struct.unpack('<ffff', payload[1:])
             if vx == 0 and vy == 0 and yawrate == 0 and 0 <= z <= MAX_HOVER_Z_M:
                 return None
-            return f'hover setpoint that moves or flies too high (vx {vx}, vy {vy}, yaw rate {yawrate}, z {z:.2f})'
-        return f'generic commander channel {channel} type {payload[0] if payload else None} (only stop and hover in place pass)'
+            if (math.hypot(vx, vy) <= DRIVE_SPEED + EPS and abs(yawrate) <= DRIVE_YAW_DPS + EPS
+                    and DRIVE_MIN_Z - EPS <= z <= MAX_HOVER_Z_M):
+                return None
+            return f'hover setpoint too fast, too low or too high (vx {vx}, vy {vy}, yaw rate {yawrate}, z {z:.2f})'
+        return f'generic commander channel {channel} type {payload[0] if payload else None} (only stop and hover pass)'
     if port == PORT_PARAM and channel == PARAM_MISC_CHANNEL and len(packet) > 1 and packet[1] in PARAM_MISC_REFUSED:
         return f'parameter command {PARAM_MISC_REFUSED[packet[1]]}'
     return None

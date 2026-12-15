@@ -1,7 +1,7 @@
 // Safety policy: what this page may send to a Crazyflie.
 //
-// The page is a ground tool that can also fly one manoeuvre: hover in place above
-// the take-off point and land, with an emergency stop. Two independent layers
+// The page is a ground tool that can also take off, hover, be driven slowly by the
+// keyboard near the take-off point, and land, with an emergency stop. Two independent layers
 // enforce what leaves the page:
 //
 //  1. assertPacketAllowed() checks every outgoing CRTP packet (Crazyflie.send is
@@ -13,7 +13,9 @@
 //       - the stop setpoint (zero thrust), at any time;
 //       - arm, and hover setpoints with no horizontal or yaw motion and a height
 //         of 0 to MAX_HOVER_Z_M, and only while a flight started by Take off is
-//         open (FlightControl opens it after its checks pass).
+//         open (FlightControl opens it after its checks pass);
+//       - hover setpoints that move, only while it hovers (flight.drive) and within
+//         DRIVE_LIMITS. The 1 m fence needs the position, so FlightControl holds that.
 //     The old commander port, the high-level commander, every other localization
 //     packet (external pose, the emergency-stop watchdog), memory, supervisor and
 //     other platform commands are refused.
@@ -31,6 +33,10 @@ import {
 
 /** Highest hover setpoint the page may send, m. Take off offers 0.5 to 1.0 m. */
 export const MAX_HOVER_Z_M = 1.0;
+
+/** Keyboard driving: the most a setpoint may ask for (mission_autofly.py DRIVE_*, dev/usb_bridge.py). */
+export const DRIVE_LIMITS = Object.freeze({ speed: 0.3, yawDps: 45, minZ: 0.3 });
+const EPS = 1e-3; // float32 rounding
 
 export class SafetyError extends Error {
   constructor(message) {
@@ -57,9 +63,10 @@ const PLATFORM_CH_VERSION = 1;
  * @param {number} port CRTP port
  * @param {number} channel CRTP channel
  * @param {ArrayLike<number>} payload bytes after the header
- * @param {{flight?:boolean}} [ctx] flight: a flight started by Take off is open
+ * @param {{flight?:boolean, drive?:boolean}} [ctx] flight: a flight started by Take off is open;
+ *   drive: it is hovering, so the keys may move it
  */
-export function assertPacketAllowed(port, channel, payload, { flight = false } = {}) {
+export function assertPacketAllowed(port, channel, payload, { flight = false, drive = false } = {}) {
   if (port === Port.LOGGING && LOG_CH_ALLOWED.has(channel)) return;
   if (port === Port.PLATFORM && channel === PLATFORM_CH_VERSION) return;
   if (port === Port.PARAM) {
@@ -89,7 +96,11 @@ export function assertPacketAllowed(port, channel, payload, { flight = false } =
     if (hover) {
       if (!flight) throw new SafetyError('Refused a hover setpoint: no flight was started with Take off.');
       if (hover.vx !== 0 || hover.vy !== 0 || hover.yawrate !== 0) {
-        throw new SafetyError('Refused a hover setpoint that moves: this page only hovers in place.');
+        if (!drive) throw new SafetyError('Refused a hover setpoint that moves: the keys only count while it hovers.');
+        if (!(Math.hypot(hover.vx, hover.vy) <= DRIVE_LIMITS.speed + EPS && Math.abs(hover.yawrate) <= DRIVE_LIMITS.yawDps + EPS
+          && hover.z >= DRIVE_LIMITS.minZ - EPS)) {
+          throw new SafetyError('Refused a hover setpoint that moves too fast, turns too fast or is too low.');
+        }
       }
       if (!(hover.z >= 0 && hover.z <= MAX_HOVER_Z_M)) {
         throw new SafetyError(`Refused a hover height of ${hover.z} m: the page flies between 0 and ${MAX_HOVER_Z_M} m.`);

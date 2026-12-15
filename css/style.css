@@ -436,7 +436,7 @@ main { padding: 20px 22px 30px; max-width: 1560px; margin: 0 auto; }
 .stage-canvas { position: relative; flex: 1; min-height: 360px; z-index: 1; }
 .stage-canvas canvas { position: absolute; inset: 0; width: 100%; height: 100%; cursor: grab; touch-action: none; }
 .stage-canvas canvas:active { cursor: grabbing; }
-/* Keyboard driving (OptiTrack): the keys, lit while held. Visibility only: nothing moves. */
+/* Keyboard driving: the keys, lit while held. Visibility only: nothing moves. */
 .drive-keys {
   position: absolute; right: 12px; bottom: 12px; z-index: 2; pointer-events: none; /* left: the path caption */
   display: grid; gap: 7px; padding: 10px 12px; border-radius: var(--radius-sm);
@@ -1230,7 +1230,7 @@ input[type="text"], input[type="search"], input[type="number"], select { border-
    =========================================================================== */
 .flight-dock {
   --k: 14px; --edge-color: var(--border-strong);
-  position: fixed; right: 18px; bottom: 18px; z-index: 70;
+  position: fixed; right: 18px; bottom: 18px; z-index: 70; transform-origin: 100% 100%; /* pinDock() */
   display: flex; align-items: center; gap: 10px;
   padding: 10px 12px 10px 18px;
   max-width: calc(100vw - 36px);

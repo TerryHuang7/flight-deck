@@ -21,7 +21,7 @@ import { scan, scanPlan, DEFAULT_ADDRESS } from '../js/scanner.js';
 import { clearTocCache } from '../js/toc-cache.js';
 import { SafetyError, paramWriteRule, assertPacketAllowed } from '../js/safety.js';
 import { bounds, parseTune, exportTune, tunedNames, TUNE_FORMAT } from '../js/tuning.js';
-import { FLIGHT, FlightState, FlightError } from '../js/flight.js';
+import { FLIGHT, DRIVE, driveVelocity, FlightState, FlightError } from '../js/flight.js';
 import { parseDeckOw, pinsDriven, pinConflicts, parseDeckMemory } from '../js/decks.js';
 import { FlowDeckTest, LedRingTest, checkAiDeck, LEDRING_TEST_EFFECT } from '../js/decktests.js';
 import { owImage } from '../js/sim.js';
@@ -175,6 +175,16 @@ test('packet interlock: reads, logs, versions, param writes, and only the four f
     [...hoverSetpoint(-0.1)],
     [...hoverSetpoint(NaN)],
   ].map((p) => [Port.COMMANDER_GENERIC, 0, p]);
+  // Keyboard driving: slow setpoints, and only while it hovers.
+  const moves = [{ vx: 0.3 }, { vy: -0.3 }, { vx: 0.2121, vy: 0.2121 }, { yawrate: 45 }, { yawrate: -45 }].map((m) => [...hoverSetpoint(0.5, m)]);
+  for (const p of moves) {
+    assertPacketAllowed(Port.COMMANDER_GENERIC, 0, p, { flight: true, drive: true });
+    await rejects(() => assertPacketAllowed(Port.COMMANDER_GENERIC, 0, p, { drive: true }), SafetyError, 'moving without a flight');
+  }
+  for (const p of [hoverSetpoint(0.5, { vx: 0.4 }), hoverSetpoint(0.5, { vx: 0.3, vy: 0.3 }), hoverSetpoint(0.5, { yawrate: 60 }),
+    hoverSetpoint(0.1, { vx: 0.1 }), hoverSetpoint(1.1, { vx: 0.1 }), hoverSetpoint(0.5, { vx: NaN }), hoverSetpoint(0.5, { yawrate: NaN })]) {
+    await rejects(() => assertPacketAllowed(Port.COMMANDER_GENERIC, 0, [...p], { flight: true, drive: true }), SafetyError, `refused while driving: ${[...p]}`);
+  }
   const onlyInFlight = [[Port.PLATFORM, 0, [1, 1]], [Port.COMMANDER_GENERIC, 0, [...hoverSetpoint(0.5)]],
     [Port.COMMANDER_GENERIC, 0, [...hoverSetpoint(1.0)]]];
   for (const [port, ch, payload] of [...refusedAlways, ...refusedEvenInFlight]) {
@@ -994,6 +1004,80 @@ test('demo flight: a brushed drone is not locked after the route', async () => {
   assert(!s.flight.locked && fw.sup.state !== 'locked', `not locked (${fw.sup.state})`);
   await s.disconnect();
 });
+
+test('Crazyradio: a reply delivered just after the timeout (the page froze) is kept; a dead dongle is still noticed', async () => {
+  const reply = { status: 'ok', data: new DataView(Uint8Array.of(0x01).buffer) };
+  const dev = (ms) => ({
+    transferOut: async (_ep, d) => ({ status: 'ok', bytesWritten: d.byteLength }),
+    transferIn: () => new Promise((r) => { if (ms) setTimeout(() => r(reply), ms); }),
+  });
+  const r = await new Crazyradio(dev(1080)).sendPacket(Uint8Array.of(0xff));
+  assert(r.ack, 'late reply accepted');
+  const t0 = performance.now();
+  await rejects(new Crazyradio(dev(0)).sendPacket(Uint8Array.of(0xff)), Error, 'no reply at all');
+  assert(performance.now() - t0 < 3500, 'noticed');
+});
+
+test('keyboard driving: directions follow the nose, diagonals are no faster, the fence slows to a stop', () => {
+  const near = (a, b, msg) => assert(Math.abs(a - b) < 1e-9, `${msg}: ${a}, expected ${b}`);
+  const home = { x: 2, y: -1 };
+  for (const yaw of [0, 90, -135]) {
+    const v = driveVelocity({ fwd: 1, left: 0 }, home, yaw, home);
+    near(v.vx, 0.3, `forward at yaw ${yaw}`);
+    near(v.vy, 0, `no sideways at yaw ${yaw}`);
+  }
+  const d = driveVelocity({ fwd: 1, left: 1 }, home, 0, home);
+  near(Math.hypot(d.vx, d.vy), 0.3, 'diagonal');
+  near(driveVelocity({ fwd: 1, left: 0 }, { x: 2.9, y: -1 }, 0, home).vx, 0.1, 'slows 10 cm before the fence');
+  near(driveVelocity({ fwd: 1, left: 0 }, { x: 3.2, y: -1 }, 0, home).vx, 0, 'no further out');
+  near(driveVelocity({ fwd: -1, left: 0 }, { x: 3.2, y: -1 }, 0, home).vx, -0.3, 'back in');
+  // Nose along +y at the +y fence: forward is blocked, left (towards -x) is not.
+  near(driveVelocity({ fwd: 1, left: 0 }, { x: 2, y: 0 }, 90, home).vx, 0, 'the fence turns with the world, not the drone');
+  near(driveVelocity({ fwd: 0, left: 1 }, { x: 2, y: 0 }, 90, home).vy, 0.3, 'sideways still free');
+});
+
+for (const kind of ['brushed', 'brushless']) {
+  test(`keyboard driving: a ${kind} drone with a Flow deck follows the keys, stays in the fence and lands`, async () => {
+    const { s, fw, dev } = await flightSession({ ...SCENARIOS[kind], yaw: 0, sway: false });
+    await waitFor(() => !s.flight.blockers().length, 3000, () => `ready: ${s.flight.blockers().join(' | ')}`);
+    const f = s.flight;
+    f.drive({ fwd: 1, left: 0, up: 0, turn: 0 });
+    await f.takeOff(0.5);
+    f.drive({ fwd: 1, left: 0, up: 0, turn: 0 }); // before it hovers: ignored
+    await waitFor(() => f.state === FlightState.HOVERING, 8000, () => `hovering (${f.state})`);
+    assert(hoverPackets(dev).every((h) => h.vx === 0 && h.vy === 0 && h.yawrate === 0), 'keys ignored during the climb');
+    const hold = async (keys, ms) => {
+      const t0 = performance.now();
+      while (performance.now() - t0 < ms) {
+        f.drive({ fwd: 0, left: 0, up: 0, turn: 0, ...keys });
+        await sleep(50);
+      }
+    };
+    await hold({ fwd: 1 }, 1200);
+    assert(fw.sup.x > 0.15 && Math.abs(fw.sup.y) < 0.05, `W flies forward (${fw.sup.x.toFixed(2)}, ${fw.sup.y.toFixed(2)})`);
+    await hold({ left: 1 }, 1200);
+    assert(fw.sup.y > 0.15, `A flies left (${fw.sup.y.toFixed(2)})`);
+    // No more key states (a frozen page, a lost keyup): it stops by itself.
+    await sleep(DRIVE.staleMs + 300);
+    const last = hoverPackets(dev).at(-1);
+    assert(last.vx === 0 && last.vy === 0, 'stale keys count as released');
+    await hold({ turn: 1 }, 1000);
+    assert(fw.sup.yaw > 20, `Q turns left, counter-clockwise (${fw.sup.yaw.toFixed(0)} deg)`);
+    await hold({ up: 1 }, 800);
+    assert(f.target > 0.55 && f.target <= 0.75, `R climbs (${f.target.toFixed(2)} m)`);
+    await hold({ up: -1 }, 2800);
+    assert(f.target >= 0.3 && f.target < 0.45, `F stops at 0.3 m (${f.target.toFixed(2)} m)`);
+    await hold({ fwd: 1 }, 5500);
+    assert(Math.abs(fw.sup.x) < 1.1 && Math.abs(fw.sup.y) < 1.1, `inside the fence (${fw.sup.x.toFixed(2)}, ${fw.sup.y.toFixed(2)})`);
+    f.land();
+    const n = hoverPackets(dev).length;
+    f.drive({ fwd: 1, left: 0, up: 0, turn: 0 });
+    await waitFor(() => f.state === FlightState.IDLE, 12000, () => `landed (${f.state})`);
+    assert(hoverPackets(dev).slice(n + 1).every((h) => h.vx === 0 && h.vy === 0), 'keys ignored while landing');
+    assert(!f.locked, 'not locked');
+    await s.disconnect();
+  });
+}
 
 test('flight: STOP in the climb cuts the motors, locks the drone, and nothing follows it', async () => {
   const { s, fw, dev } = await flightSession();

@@ -29,7 +29,7 @@ channel 56), numbered addresses `…E701`-`…E710`, then the default at 1M and 
 drone with any other address can only be found over USB (cfclient, Connect > Configure 2.x).
 
 **Flight panel** (bottom right, every tab, also in presentation mode): **Take off** arms the drone, idles the
-propellers for 1 s, climbs straight up to 0.5, 0.7 or 1.0 m and hovers in place until **Land** (straight
+propellers for 1 s, climbs straight up to 0.5, 0.7 or 1.0 m and hovers until **Land** (straight
 down, then disarm) or **STOP**. Take off asks for a second click. **STOP** is the emergency stop Aerostack2's
 kill switch sends: motors off at once, drone locked until it is switched off and on. While the page flies the
 drone, <kbd>Space</kbd> is STOP. Take off only works in the **Flow deck setup** (the drone must estimate its own
@@ -81,7 +81,13 @@ that says it is simulated; a page on the real drone refuses a simulated helper).
 `--sim-mocap none|nobody|slow` pretends a missing stream, a stream without crazy01 or 12 frames/s;
 `--sim-refuse REASON` makes the mission refuse to fly.
 
-**Keyboard driving** (OptiTrack take-off, everyone): once the drone hovers and the script prints "Keyboard
+**Keyboard driving, Flow deck setup** (brushed and Brushless): while the page's own flight hovers, the same keys as
+below move the drone, with the same limits (`DRIVE` in `js/flight.js`): 0.3 m/s, 0.2 m/s up and down, 45°/s, within
+1 m of where it first hovered and 0.3 to 1.0 m high, a key state older than 0.3 s counts as released. The position is
+the drone's own estimate, so the fence drifts with it. No limit on the time driving: it lands on low battery. The
+page's interlock and the USB bridge each refuse faster setpoints. Simulator-tested only.
+
+**Keyboard driving, OptiTrack setup**: once the drone hovers and the script prints "Keyboard
 driving on", W/S fly forward and back and A/D left and right in the drone's own directions, Q/E turn, R/F go up
 and down; the keys light up on the 3D view and Space stays STOP. The page only reports which keys are down (on
 every change and every 0.1 s while one is held); the helper passes them to `mission_autofly.py --drive` on its
@@ -261,8 +267,8 @@ one), so it works in any browser and without hardware.
 
 ## Safety model
 
-The page flies one manoeuvre (hover in place, straight up and down) and can always stop the motors. It
-never sends a sideways or high-level command, an external position, or a motor test. Enforced in code, not
+The page takes off, hovers, moves slowly by the keyboard while hovering, and lands, and can always stop the motors.
+It never sends a high-level command, an external position, or a motor test. Enforced in code, not
 by convention (`js/safety.js`, `js/flight.js`, tested in `tests/`):
 
 1. **Packet interlock.** Every outgoing packet passes `assertPacketAllowed()`. TOC queries, log-block
@@ -270,8 +276,8 @@ by convention (`js/safety.js`, `js/flight.js`, tested in `tests/`):
    through. Of the flight packets, only four:
    - **emergency stop** (localization port, type 3), **disarm** and the **stop setpoint** (zero thrust), at
      any time: they can only stop motors;
-   - **arm** and **hover setpoints** with no horizontal or yaw command and a height of 0 to 1 m, and only while
-     a flight started by Take off is open.
+   - **arm** and **hover setpoints** at 0 to 1 m, and only while a flight started by Take off is open. They may
+     move the drone only while it hovers (keyboard driving), at most 0.3 m/s and 45°/s and from 0.3 m up.
 
    Memory: the list of memories and reads of at most 24 bytes (each deck's identity memory, the deck memory);
    never a memory write (the EEPROM holds the radio settings).

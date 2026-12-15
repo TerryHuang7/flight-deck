@@ -3,7 +3,7 @@
 // helper (dev/as2_helper.py): the page does not hold the radio then.
 
 import { LOG_FORMAT, LOG_VERSION } from './review.js';
-import { FlightState } from './flight.js';
+import { FlightState, DRIVE } from './flight.js';
 
 const PRE_S = 3; // kept from before the take-off: the drone on the floor
 const END_AFTER_S = 1.5; // on the floor and not flying this long: the flight is over
@@ -48,6 +48,8 @@ export class PageFlightRecorder {
     this.demoPhase = null;
     this.target = undefined;
     this.ctx = null;
+    this.keys = 'none';
+    this.fence = null;
   }
 
   /**
@@ -120,6 +122,17 @@ export class PageFlightRecorder {
       if (s === FlightState.CLIMBING) this.target = page.flightTarget;
       this.state = s;
     }
+    // Keyboard driving on the page's own flight: which keys, and the fence once they are used.
+    const keys = page.flightKeys ?? 'none';
+    if (keys !== this.keys) {
+      if (!this.fence && page.flightHome) {
+        this._event(now, 'drive');
+        const [zmin, zmax] = DRIVE.height;
+        this.fence = { x: r3(page.flightHome.x), y: r3(page.flightHome.y), half: DRIVE.fenceM, zmin, zmax };
+      }
+      this._event(now, 'keys', keys);
+      this.keys = keys;
+    }
     const d = page.demoPhase ?? null;
     if (d !== this.demoPhase) {
       const prev = this.demoPhase;
@@ -168,6 +181,7 @@ export class PageFlightRecorder {
         events: this.events,
       };
       if (Number.isFinite(this.target)) log.target = { z: this.target };
+      if (this.fence) log.fence = this.fence;
       if (this.battery.length) log.battery = { t: this.battery.map(([t]) => T(t)), v: this.battery.map(([, v]) => r3(v)) };
       if (this.motors.length) {
         log.motors = { t: this.motors.map(([t]) => T(t)) };

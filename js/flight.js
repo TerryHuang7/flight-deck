@@ -1,7 +1,8 @@
-// Flight: take off, hover in place, land, and the emergency stop.
+// Flight: take off, hover, keyboard driving, land, and the emergency stop.
 //
-// One manoeuvre only: climb straight up from where the drone sits, hold that
-// height with no horizontal or yaw command, and come straight down. Only in the
+// Climb straight up from where the drone sits and hold that height; while it hovers the
+// keys move it slowly near that spot (DRIVE, the limits of mission_autofly.py --drive);
+// then come straight down. Only in the
 // Flow deck setup, where the drone estimates its own position: in the OptiTrack
 // setup the position reaches the drone through Aerostack2 (external_odom), which
 // cannot run while this page holds the Crazyradio.
@@ -29,7 +30,7 @@
 // so it keeps running when the browser holds back timers (background tab).
 
 import { hoverSetpoint, Port } from './crtp.js';
-import { MAX_HOVER_Z_M } from './safety.js';
+import { MAX_HOVER_Z_M, DRIVE_LIMITS } from './safety.js';
 import { flowDeckState } from './diagnostics.js';
 
 export const FLIGHT = Object.freeze({
@@ -49,6 +50,40 @@ export const FLIGHT = Object.freeze({
   telemetryStaleMs: 600, // take-off refused when telemetry is older
   lostTelemetryLandMs: 1000, // in flight: land when telemetry stops for this long
 });
+
+/** Keyboard driving, as mission_autofly.py --drive does it for OptiTrack flights. */
+export const DRIVE = Object.freeze({
+  speed: DRIVE_LIMITS.speed, // m/s, in the drone's own directions; diagonals no faster
+  climb: 0.2, // m/s up and down
+  yawDps: DRIVE_LIMITS.yawDps,
+  fenceM: 1.0, // never further than this from where it first hovered, in x and in y
+  height: [DRIVE_LIMITS.minZ, MAX_HOVER_Z_M],
+  fenceGain: 1.0, // 1/s: towards the fence at most this x the distance left, so it slows to a stop
+  staleMs: 300, // a key state older than this counts as released (the page repeats it every 100 ms)
+  poseFreshMs: 300, // no moving on an older position: the fence would be blind
+});
+
+/** Speed v along one axis at d, slowed to stop at lo..hi; outside, only the way back in. */
+function fenceAxis(v, d, lo, hi) {
+  if (v > 0) return Math.min(v, Math.max(0, (hi - d) * DRIVE.fenceGain));
+  if (v < 0) return Math.max(v, -Math.max(0, (d - lo) * DRIVE.fenceGain));
+  return 0;
+}
+
+/**
+ * Keys (each -1, 0 or 1) to a velocity in the drone's own directions (vx forward, vy left,
+ * m/s), kept inside the fence around `home`. yawDeg: heading, counter-clockwise positive.
+ */
+export function driveVelocity({ fwd, left }, { x, y }, yawDeg, home) {
+  const k = fwd && left ? DRIVE.speed / Math.SQRT2 : DRIVE.speed;
+  const c = Math.cos((yawDeg * Math.PI) / 180);
+  const s = Math.sin((yawDeg * Math.PI) / 180);
+  const wx = fenceAxis(k * (fwd * c - left * s), x - home.x, -DRIVE.fenceM, DRIVE.fenceM);
+  const wy = fenceAxis(k * (fwd * s + left * c), y - home.y, -DRIVE.fenceM, DRIVE.fenceM);
+  return { vx: wx * c + wy * s, vy: -wx * s + wy * c };
+}
+
+const NO_KEYS = Object.freeze({ fwd: 0, left: 0, up: 0, turn: 0 });
 
 export const FlightState = Object.freeze({
   IDLE: 'idle',
@@ -90,6 +125,49 @@ export class FlightControl extends EventTarget {
     this._lastSent = 0;
     this._landFrom = 0;
     this._zeroAt = 0;
+    this._keys = NO_KEYS;
+    this._keysAt = 0;
+    this._tickAt = 0;
+    /** Where it first hovered (m, its own estimate): the middle of the fence. */
+    this.home = null;
+  }
+
+  /** The keys count now: hovering, with a position to keep the fence by. */
+  get drivable() {
+    return this.state === FlightState.HOVERING && !!this.home;
+  }
+
+  /** Which keys are down: fwd, left, up, turn (left positive), each -1, 0 or 1. Repeat while held. */
+  drive(keys, now = performance.now()) {
+    if (!this.drivable) return;
+    const unit = (v) => Math.max(-1, Math.min(1, Math.trunc(v) || 0));
+    this._keys = { fwd: unit(keys.fwd), left: unit(keys.left), up: unit(keys.up), turn: unit(keys.turn) };
+    this._keysAt = now;
+  }
+
+  /** The keys that count now, in words ('none'), as dev/as2_helper.py logs them. */
+  keysText(now = performance.now()) {
+    if (now - this._keysAt > DRIVE.staleMs) return 'none';
+    const names = { fwd: ['forward', 'back'], left: ['left', 'right'], up: ['up', 'down'], turn: ['turn left', 'turn right'] };
+    return Object.entries(names).filter(([k]) => this._keys[k]).map(([k, [plus, minus]]) => (this._keys[k] > 0 ? plus : minus)).join(', ') || 'none';
+  }
+
+  _position() {
+    const [x, y, yaw] = ['stateEstimate.x', 'stateEstimate.y', 'stabilizer.yaw'].map((n) => this.session.telemetry.get(n));
+    return [x, y, yaw].every(Number.isFinite) ? { x, y, yaw } : null;
+  }
+
+  /** The setpoint for the keys held now; moves the target height for R/F. */
+  _driveSetpoint(now, dt) {
+    const still = { vx: 0, vy: 0, yawrate: 0 };
+    const at = this._position();
+    const last = Math.max(this.session.delay.lastAt, this.session._telemetryStartedAt ?? 0);
+    if (!this.home || !at || now - this._keysAt > DRIVE.staleMs || now - last > DRIVE.poseFreshMs) return still;
+    const k = this._keys;
+    if (k.up) this.target = Math.max(DRIVE.height[0], Math.min(DRIVE.height[1], this.target + k.up * DRIVE.climb * dt));
+    // Hover setpoint type 5 turns clockwise for a positive yaw rate in every firmware
+    // (crtp_commander_generic.c: attitudeRate.yaw = -yawrate), and "left" is counter-clockwise.
+    return { ...driveVelocity(k, at, at.yaw, this.home), yawrate: k.turn ? -k.turn * DRIVE.yawDps : 0 };
   }
 
   get cf() {
@@ -115,6 +193,8 @@ export class FlightControl extends EventTarget {
     this.state = state;
     this.message = message;
     this._t = performance.now();
+    this._keys = NO_KEYS;
+    if (this.cf) this.cf.flight.drive = state === FlightState.HOVERING;
     this.dispatchEvent(new CustomEvent('state', { detail: { state, message } }));
   }
 
@@ -187,6 +267,7 @@ export class FlightControl extends EventTarget {
     if (!(height > 0 && height <= MAX_HOVER_Z_M)) throw new FlightError(`Height must be between 0 and ${MAX_HOVER_Z_M} m.`);
     this.target = height;
     this.zCmd = 0;
+    this.home = null;
     this.cf.flight.open = true;
     this._set(FlightState.ARMING, 'Arming');
     let ok;
@@ -271,12 +352,19 @@ export class FlightControl extends EventTarget {
       this._set(FlightState.CLIMBING, 'Climbing');
     }
     if (this.state === FlightState.SETTLING) this._tickSettling(now);
+    const dt = Math.min(0.1, Math.max(0, (now - this._tickAt) / 1000));
+    this._tickAt = now;
     if (!this.streaming) return;
     this._watch(now);
+    let move;
     if (this.state === FlightState.CLIMBING) {
       this.zCmd = Math.min(this.target, (FLIGHT.climbSpeed * (now - this._t)) / 1000);
-      if (this.zCmd >= this.target) this._set(FlightState.HOVERING, `Hovering at ${this.target.toFixed(1)} m`);
+      if (this.zCmd >= this.target) {
+        this.home = this._position();
+        this._set(FlightState.HOVERING, `Hovering at ${this.target.toFixed(1)} m`);
+      }
     } else if (this.state === FlightState.HOVERING) {
+      move = this._driveSetpoint(now, dt);
       this.zCmd = this.target;
     } else if (this.state === FlightState.LANDING) {
       this.zCmd = Math.max(0, this._landFrom - (FLIGHT.landSpeed * (now - this._t)) / 1000);
@@ -292,7 +380,7 @@ export class FlightControl extends EventTarget {
     }
     if (this.streaming && now - this._lastSent >= FLIGHT.setpointPeriodMs) {
       this._lastSent = now;
-      this.cf.sendSetpoint(hoverSetpoint(Math.max(0, Math.min(MAX_HOVER_Z_M, this.zCmd))));
+      this.cf.sendSetpoint(hoverSetpoint(Math.max(0, Math.min(MAX_HOVER_Z_M, this.zCmd)), move));
     }
   }
 
