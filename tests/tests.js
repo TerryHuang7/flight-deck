@@ -1,6 +1,6 @@
 // Browser test suite: protocol primitives, safety policy, tuning model, and full
 // sessions against the simulator.
-// Run headless: see README (Tests). Result lines are written into #results; the
+// Run headless: see docs/GUIDE.md (Tests). Result lines are written into #results; the
 // document title becomes "PASS n/n" or "FAIL k/n".
 
 import {

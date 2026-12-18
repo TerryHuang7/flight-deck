@@ -1,0 +1,4 @@
+<svg xmlns="http://www.w3.org/2000/svg" width="340" height="64" viewBox="0 0 340 64" role="img" aria-label="Open Flight Deck">
+  <path d="M14 0H340V50L326 64H0V14Z" fill="#d4ff3a"/>
+  <text x="170" y="40" text-anchor="middle" font-family="Segoe UI, Helvetica, Arial, sans-serif" font-size="21" font-weight="700" letter-spacing="2.5" fill="#0b0f05">OPEN FLIGHT DECK  →</text>
+</svg>
